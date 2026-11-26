@@ -1,0 +1,198 @@
+import datetime
+import gc
+import os
+import sys
+from typing import List
+
+import numpy as np
+
+from core.crypto import coord_hash, encrypt_coords
+from core.notifier import send_telegram_summary
+from core.state import append_csv_rows, load_cursor, save_cursor
+from pipeline.cdse import fetch_multiyear_stack, get_cdse_token, target_years
+from pipeline.ghost_math import ByproductDetection, GhostCandidate, analyze_multiyear_tile
+from pipeline.grid import generate_grid_tiles, parse_bbox
+
+DATA_DIR = "data"
+PENDING_DIR = "pending_candidates"
+CURSOR_FILE = os.path.join(DATA_DIR, "cursor.txt")
+PALEO_CSV = os.path.join(DATA_DIR, "paleochannels.csv")
+SPRINGS_CSV = os.path.join(DATA_DIR, "subsurface_springs.csv")
+
+BYPRODUCT_FIELDS = [
+    "hash_id",
+    "encrypted_coords",
+    "tile_index",
+    "area_px",
+    "persistence",
+    "ndmi_z",
+    "elongation",
+    "detected_at",
+]
+
+
+def _save_candidates_npz(
+    candidates: List[GhostCandidate],
+    coord_secret: str,
+    ignore_salt: str,
+) -> str:
+    os.makedirs(PENDING_DIR, exist_ok=True)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M")
+    out_path = os.path.join(PENDING_DIR, f"ghost_batch_{stamp}.npz")
+
+    hash_ids = [coord_hash(c.lat, c.lon, ignore_salt)[:16] for c in candidates]
+    enc_coords = [encrypt_coords(c.lat, c.lon, coord_secret) for c in candidates]
+
+    # scalars: [ghost_index, persistence, rgb_vis, ndbi, line_count, ortho_pairs, parallel_pairs, tile_index]
+    scalars = np.array(
+        [
+            [
+                c.ghost_index,
+                c.temporal_persistence,
+                c.rgb_visibility,
+                c.mean_ndbi,
+                float(c.line_count),
+                float(c.ortho_pairs),
+                float(c.parallel_pairs),
+                float(c.tile_index),
+            ]
+            for c in candidates
+        ],
+        dtype=np.float32,
+    )
+
+    np.savez_compressed(
+        out_path,
+        hash_ids=np.array(hash_ids),
+        encrypted_coords=np.array(enc_coords),
+        rgb_patches=np.stack([c.crop_rgb for c in candidates], axis=0),
+        cropmark_patches=np.stack([c.crop_cropmark for c in candidates], axis=0),
+        ndmi_patches=np.stack([c.crop_ndmi for c in candidates], axis=0),
+        persistence_patches=np.stack([c.crop_persistence for c in candidates], axis=0),
+        edge_overlays=np.stack([c.crop_edges for c in candidates], axis=0),
+        yearly_profiles=np.stack([c.yearly_profile for c in candidates], axis=0),
+        years=np.stack([c.years for c in candidates], axis=0),
+        scalars=scalars,
+    )
+    return out_path
+
+
+def _save_byproducts(
+    byproducts: List[ByproductDetection],
+    coord_secret: str,
+    ignore_salt: str,
+) -> tuple[int, int]:
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    paleo_rows = []
+    spring_rows = []
+
+    for bp in byproducts:
+        row = {
+            "hash_id": coord_hash(bp.lat, bp.lon, ignore_salt)[:16],
+            "encrypted_coords": encrypt_coords(bp.lat, bp.lon, coord_secret),
+            "tile_index": bp.tile_index,
+            "area_px": bp.area_px,
+            "persistence": bp.persistence,
+            "ndmi_z": bp.ndmi_z,
+            "elongation": bp.elongation,
+            "detected_at": now_iso,
+        }
+        if bp.kind == "paleochannel":
+            paleo_rows.append(row)
+        else:
+            spring_rows.append(row)
+
+    append_csv_rows(PALEO_CSV, BYPRODUCT_FIELDS, paleo_rows)
+    append_csv_rows(SPRINGS_CSV, BYPRODUCT_FIELDS, spring_rows)
+    return len(paleo_rows), len(spring_rows)
+
+
+def run_batch() -> None:
+    bbox = parse_bbox(os.environ["TARGET_BBOX"])
+    client_id = os.environ["CDSE_CLIENT_ID"]
+    client_secret = os.environ["CDSE_CLIENT_SECRET"]
+    coord_secret = os.environ["COORD_SECRET"]
+    ignore_salt = os.environ.get("IGNORE_SALT", coord_secret)
+
+    tile_km = float(os.environ.get("TILE_KM", "2.0"))
+    batch_tiles = int(os.environ.get("BATCH_TILES", "8"))
+    num_years = int(os.environ.get("STACK_YEARS", "5"))
+    dry_run = os.environ.get("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
+
+    tiles = generate_grid_tiles(bbox, tile_km=tile_km)
+    total_tiles = len(tiles)
+    start_idx = load_cursor(CURSOR_FILE)
+
+    if start_idx >= total_tiles:
+        print(f"Full grid sweep complete ({total_tiles} tiles). Wrapping cursor back to 0.")
+        start_idx = 0
+
+    batch = tiles[start_idx : start_idx + batch_tiles]
+    years = target_years(num_years=num_years)
+    print(
+        f"Starting Subsurface Ghost Hunter: tiles {start_idx}..{start_idx + len(batch) - 1} "
+        f"(total={total_tiles}), years={years}"
+    )
+
+    token = get_cdse_token(client_id, client_secret)
+    all_candidates: List[GhostCandidate] = []
+    all_byproducts: List[ByproductDetection] = []
+    total_vetos: dict[str, int] = {}
+
+    for tile in batch:
+        try:
+            got_years, stack, transform = fetch_multiyear_stack(token, tile.bbox, years, size=256)
+            if transform is None or len(got_years) < 3:
+                print(f"Tile #{tile.index}: too few clear seasons ({len(got_years)}), skipping.")
+                continue
+
+            cands, bps, vetos = analyze_multiyear_tile(tile.index, got_years, stack, transform)
+            all_candidates.extend(cands)
+            all_byproducts.extend(bps)
+            for k, v in vetos.items():
+                total_vetos[k] = total_vetos.get(k, 0) + v
+
+            print(
+                f"Tile #{tile.index}: stacked {len(got_years)} seasons -> "
+                f"{len(cands)} ghost candidates, {len(bps)} byproducts."
+            )
+        except Exception as err:
+            print(f"Tile #{tile.index} error: {err.__class__.__name__}: {err}")
+        finally:
+            gc.collect()
+
+    all_candidates.sort(key=lambda c: -c.ghost_index)
+    next_cursor = start_idx + len(batch)
+
+    if dry_run:
+        print(
+            f"[DRY_RUN] Found {len(all_candidates)} candidates and {len(all_byproducts)} byproducts. "
+            f"Vetos={total_vetos}. Nothing written to disk."
+        )
+        return
+
+    out_npz = None
+    if all_candidates:
+        out_npz = _save_candidates_npz(all_candidates, coord_secret, ignore_salt)
+        print(f"Saved: {out_npz} ({len(all_candidates)} ghost candidates)")
+
+    paleo_n, spring_n = _save_byproducts(all_byproducts, coord_secret, ignore_salt)
+    save_cursor(CURSOR_FILE, next_cursor)
+
+    summary = (
+        f"🏺 *Subsurface Ghost Hunter Summary*\n"
+        f"Tiles scanned: `{start_idx}-{next_cursor - 1}` / `{total_tiles}`\n"
+        f"👻 New Ghost Candidates: `{len(all_candidates)}`\n"
+        f"🌊 Paleochannels: `{paleo_n}` | 💧 Subsurface Springs: `{spring_n}`\n"
+    )
+    if out_npz:
+        summary += "\nSunday review ready: `git pull && python triage.py`"
+    send_telegram_summary(summary)
+
+
+if __name__ == "__main__":
+    try:
+        run_batch()
+    except Exception as exc:
+        print(f"ERROR: {exc.__class__.__name__}: {exc}", file=sys.stderr)
+        sys.exit(1)

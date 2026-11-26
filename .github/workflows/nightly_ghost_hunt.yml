@@ -1,0 +1,67 @@
+name: Nightly Subsurface Ghost Hunter
+
+on:
+  schedule:
+    # Run every night at 03:30 UTC (06:30 TRT)
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      batch_tiles:
+        description: 'Number of 2x2 km tiles to scan in this run (default: 8)'
+        required: false
+        default: '8'
+        type: string
+      dry_run:
+        description: 'Dry run mode (skip commits and Telegram)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  ghost-hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements-worker.txt
+
+      - name: Install worker dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-worker.txt
+
+      - name: Run 5-Year Multi-Temporal Ghost Scan
+        env:
+          PYTHONPATH: .
+          CDSE_CLIENT_ID: ${{ secrets.CDSE_CLIENT_ID }}
+          CDSE_CLIENT_SECRET: ${{ secrets.CDSE_CLIENT_SECRET }}
+          TARGET_BBOX: ${{ secrets.TARGET_BBOX }}
+          COORD_SECRET: ${{ secrets.COORD_SECRET }}
+          IGNORE_SALT: ${{ secrets.IGNORE_SALT }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BATCH_TILES: ${{ inputs.batch_tiles || '8' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: python -m pipeline.worker
+
+      - name: Commit encrypted candidates and cursor
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "Subsurface Ghost Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/cursor.txt data/*.csv pending_candidates/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: nightly subsurface ghost batch [skip ci]"
+            git pull --rebase
+            git push
+          fi
