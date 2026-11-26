@@ -129,3 +129,4 @@ This project is strictly for **non-invasive remote sensing and citizen science**
 ## Credits
 - Satellite imagery from the **ESA Copernicus Sentinel-2 Mission** via the **Copernicus Data Space Ecosystem (CDSE)**.
 - Workflow & Sunday triage architecture adapted from my earlier **TESS Planet Hunter** project.
+- Built and iterated with AI pair-programming via **Google Antigravity**.
