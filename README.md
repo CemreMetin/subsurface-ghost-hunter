@@ -5,11 +5,19 @@
 ![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-Nightly-2088FF?logo=githubactions&logoColor=white)
 ![Privacy](https://img.shields.io/badge/Coords-HMAC--SHA256%20Encrypted-2ea44f)
 
-After building a bot to hunt undiscovered exoplanets in NASA data ([TESS Planet Hunter](https://github.com/CemreMetin/tess-planet-hunter)) — and learning the hard way that the IAU won't let me name a planet after myself — I decided to aim my next satellite slightly closer to home: literally down at the wheat fields outside my window.
+**Part II of the Sunday Hunter Trilogy** — after building [TESS Planet Hunter](https://github.com/CemreMetin/tess-planet-hunter) and learning the hard way that the IAU won't let me name an exoplanet after myself, I decided to aim my next satellite slightly closer to home: literally down at the wheat fields outside my window.
 
 I've lived in **Niğde, Turkey** for years, surrounded by a 2nd-century Roman pool, rock-cut churches, volcanic mountains, and the ancient city of Tyana. There are two millennia of history sitting under this province, and yet somehow I've still never stumbled onto a single *"Marcus Aurelius slept here"* plaque that wasn't already on TripAdvisor. Obviously I'm not grabbing a shovel (both illegal and way too much cardio), so I built a nightly satellite pipeline instead.
 
 I didn't want to waste my weekends squinting at Google Earth — everyone with Wi-Fi has already done that. So I borrowed a trick from astronomy: **long-exposure stacking**. Every night, a free GitHub Actions worker sweeps the next batch of 2×2 km tiles, stacks **5 years of European Space Agency Sentinel-2 imagery**, filters out anything already visible on the surface, and leaves me a tiny encrypted `.npz` pack to review in 15 minutes on Sunday morning with a dark-mode keyboard UI.
+
+### The Sunday Hunter Trilogy
+
+| Part | Project | What It Hunts | Open Data |
+| :---: | :--- | :--- | :--- |
+| **I** | [TESS Planet Hunter](https://github.com/CemreMetin/tess-planet-hunter) | Undiscovered exoplanets | NASA TESS |
+| **II** | **Subsurface Ghost Hunter** *(this repo)* | Buried Roman foundations in Niğde | ESA Sentinel-2 |
+| **III** | [ZTF Shadow & Blindspot Hunter](https://github.com/CemreMetin/ztf-shadow-hunter) | Suddenly dimming stars & AI blind spots | ZTF / ALeRCE |
 
 ### My Twist on Satellite Archaeology
 - **5-year "long exposure" of the ground:** Farmers rotate crops, plow differently, and leave tractor tracks that vanish the next season. A buried Roman stone wall hasn't moved in 2,000 years. Stacking 5 consecutive May–July dry-transition seasons cancels out modern farming noise and leaves only stubborn subsurface scars.
