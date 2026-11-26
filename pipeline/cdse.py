@@ -16,8 +16,7 @@ EVALSCRIPT_7BAND = """
 function setup() {
   return {
     input: [{
-      bands: ["B02", "B03", "B04", "B05", "B08", "B8A", "B11", "SCL", "dataMask"],
-      units: "REFLECTANCE"
+      bands: ["B02", "B03", "B04", "B05", "B08", "B8A", "B11", "SCL", "dataMask"]
     }],
     output: { bands: 7, sampleType: "FLOAT32" }
   };
@@ -118,9 +117,14 @@ def fetch_yearly_composite(
                 time.sleep(4 * attempt)
                 continue
             if not resp.ok:
+                err_snippet = (resp.text or "")[:220].replace("\n", " ")
+                if 400 <= resp.status_code < 500:
+                    print(f"CDSE API {resp.status_code} ({year}): {err_snippet}")
+                    return None
                 if attempt < 3:
                     time.sleep(2 * attempt)
                     continue
+                print(f"CDSE API {resp.status_code} ({year}): {err_snippet}")
                 return None
 
             with rasterio.open(io.BytesIO(resp.content)) as src:

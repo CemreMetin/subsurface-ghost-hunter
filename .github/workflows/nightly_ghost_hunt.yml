@@ -59,7 +59,9 @@ jobs:
         run: |
           git config user.name "Subsurface Ghost Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/cursor.txt data/*.csv pending_candidates/
+          git add data/cursor.txt
+          [ -d pending_candidates ] && git add pending_candidates/ || true
+          compgen -G "data/*.csv" > /dev/null && git add data/*.csv || true
           if ! git diff --cached --quiet; then
             git commit -m "chore: nightly subsurface ghost batch [skip ci]"
             git pull --rebase
