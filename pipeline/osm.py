@@ -45,7 +45,11 @@ def fetch_osm_ways(
             f'way["building"]({box});way["landuse"~"^({landuse})$"]({box});'
         )
     query = f"[out:json][timeout:{timeout_s}];({''.join(parts)});out geom;"
+    return overpass_elements(query, timeout_s, retry_wait_s)
 
+
+def overpass_elements(query: str, timeout_s: int = 60, retry_wait_s: float = 2.0) -> Tuple[Optional[List[Dict]], str]:
+    """POST an Overpass QL query to each mirror once. Never raises: (elements, "ok") or (None, reason)."""
     reason = "unknown error"
     for attempt, url in enumerate(OVERPASS_URLS):
         if attempt:

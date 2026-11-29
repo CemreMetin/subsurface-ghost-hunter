@@ -16,6 +16,11 @@ plt.rcParams["toolbar"] = "None"
 plt.rcParams["keymap.grid"] = []
 plt.rcParams["keymap.grid_minor"] = []
 plt.rcParams["keymap.quit"] = []
+plt.rcParams["keymap.xscale"] = []  # 'k'
+plt.rcParams["keymap.back"] = []  # 'c' (and 'left', which is Undo here)
+
+KULTURENVANTERI_URL = "https://kulturenvanteri.com/harita/#15/{lat:.5f}/{lon:.5f}"
+CORONA_URL = "https://corona.cast.uark.edu/atlas"
 
 
 def _load_local_env(env_path: str = ".env") -> None:
@@ -53,6 +58,10 @@ class GhostTriageUI:
         self.yearly_profiles = data["yearly_profiles"]
         self.years = data["years"]
         self.scalars = data["scalars"]
+        # Optional V8 mound fields; V6 ghost batches have none of them.
+        self.dem_patches = data["dem_patches"] if "dem_patches" in data.files else None
+        self.mound_scalars = data["mound_scalars"] if "mound_scalars" in data.files else None
+        self.mode = str(data["candidate_mode"]) if "candidate_mode" in data.files else "ghost"
 
         # Review highest Ghost Index first
         self.order = np.argsort(-self.scalars[:, 0])
@@ -89,17 +98,23 @@ class GhostTriageUI:
         self.fig.text(
             0.03,
             0.02,
-            "[Right] Verify  |  [Down] Reject  |  [Up] Flag  |  [g/m] Google Maps  |  [Left] Undo  |  [q] Save & Quit",
+            "[Right] Verify | [Down] Reject | [Up] Flag | [g/m] Maps | [k] Kultur Env. | [c] CORONA | [Left] Undo | [q] Quit",
             color="#9aa4b2",
             fontsize=9,
             family="monospace",
         )
 
-        ax_btn = self.fig.add_axes([0.82, 0.012, 0.15, 0.042])
-        self.btn_maps = Button(ax_btn, "Open Google Maps", color="#1e293b", hovercolor="#0ea5e9")
-        self.btn_maps.label.set_color("#e6edf5")
-        self.btn_maps.label.set_fontsize(9)
-        self.btn_maps.on_clicked(lambda _ev: self.open_google_maps())
+        self.buttons = []
+        for x, label, action in (
+            (0.64, "Google Maps", self.open_google_maps),
+            (0.755, "Kultur Envanteri", self.open_kulturenvanteri),
+            (0.87, "CORONA 1968", self.open_corona),
+        ):
+            btn = Button(self.fig.add_axes([x, 0.012, 0.105, 0.042]), label, color="#1e293b", hovercolor="#0ea5e9")
+            btn.label.set_color("#e6edf5")
+            btn.label.set_fontsize(9)
+            btn.on_clicked(lambda _ev, act=action: act())
+            self.buttons.append(btn)
 
         self.fig.canvas.mpl_connect("key_press_event", self.on_key)
         self.fig.canvas.mpl_connect("close_event", self.on_close)
@@ -122,12 +137,22 @@ class GhostTriageUI:
             else "ENCRYPTED (add COORD_SECRET to .env)"
         )
 
-        self.hud.set_text(
-            f"CANDIDATE {self.idx + 1}/{self.total} | ID: {hid} | Tile #{int(tile_i)} | "
-            f"GHOST INDEX: {ghost_idx:.2f} | Persistence: {pers * 100:.0f}% | RGB Visibility: {rgb_vis * 100:.0f}%\n"
-            f"Geometry: {int(n_lines)} lines ({int(n_ortho)} right-angles, {int(n_par)} parallel) | "
-            f"NDBI: {ndbi:.2f} | Coords: {coord_str}"
-        )
+        if self.mound_scalars is not None:
+            h_m, sd_m, prom, slope, ndmi_z, bsi_z, m_pers, vis_z = self.mound_scalars[r]
+            self.hud.set_text(
+                f"MOUND {self.idx + 1}/{self.total} | ID: {hid} | DEM height: {h_m:.1f} m | Plain SD: {sd_m:.2f} m | "
+                f"Prominence z: {prom:.1f} | Max slope: {slope:.1f} deg\n"
+                f"5-yr NDMI z: {ndmi_z:+.2f} | BSI z: {bsi_z:+.2f} | Persistence: {m_pers * 100:.0f}% | "
+                f"RGB z: {vis_z:+.2f} | NDBI: {ndbi:.2f} | Coords: {coord_str}"
+            )
+        else:
+            self.hud.set_text(
+                f"CANDIDATE {self.idx + 1}/{self.total} | ID: {hid} | Tile #{int(tile_i)} | "
+                f"GHOST INDEX: {ghost_idx:.2f} | Persistence: {pers * 100:.0f}% | RGB Visibility: {rgb_vis * 100:.0f}%\n"
+                f"Geometry: {int(n_lines)} lines ({int(n_ortho)} right-angles, {int(n_par)} parallel) | "
+                f"NDBI: {ndbi:.2f} | Coords: {coord_str}"
+            )
+        mound = self.mode == "mound"
 
         self.ax_rgb.clear()
         self.ax_rgb.imshow(self.rgb_patches[r])
@@ -137,23 +162,31 @@ class GhostTriageUI:
 
         self.ax_crop.clear()
         self.ax_crop.imshow(self.cropmark_patches[r], cmap="RdYlGn", vmin=-2.5, vmax=2.5)
-        self.ax_crop.set_title("2. 5-Year Crop-Mark (NDVI+RedEdge)", color="#d6dde8", fontsize=9.5)
+        self.ax_crop.set_title("2. 5-Year BSI Ring-z" if mound else "2. 5-Year Crop-Mark (NDVI+RedEdge)",
+                               color="#d6dde8", fontsize=9.5)
         self.ax_crop.set_xticks([])
         self.ax_crop.set_yticks([])
 
         self.ax_ndmi.clear()
         self.ax_ndmi.imshow(self.ndmi_patches[r], cmap="BrBG", vmin=-2.5, vmax=2.5)
-        self.ax_ndmi.set_title("3. 5-Year SWIR Moisture (NDMI)", color="#d6dde8", fontsize=9.5)
+        self.ax_ndmi.set_title("3. 5-Year NDMI Ring-z" if mound else "3. 5-Year SWIR Moisture (NDMI)",
+                               color="#d6dde8", fontsize=9.5)
         self.ax_ndmi.set_xticks([])
         self.ax_ndmi.set_yticks([])
 
         self.ax_ghost.clear()
-        self.ax_ghost.imshow(self.persistence_patches[r], cmap="inferno", vmin=0.0, vmax=1.0)
-        overlay = self.edge_overlays[r]
-        ys, xs = np.where(overlay > 0)
-        if len(xs) > 0:
-            self.ax_ghost.scatter(xs, ys, s=2.2, c="#00F0FF", alpha=0.85, linewidths=0)
-        self.ax_ghost.set_title("4. Persistence + Detected Geometry", color="#d6dde8", fontsize=9.5)
+        if self.dem_patches is not None:
+            relief = self.dem_patches[r]
+            top = float(np.nanmax(relief)) if np.any(np.isfinite(relief)) else 6.0
+            self.ax_ghost.imshow(relief, cmap="terrain", vmin=-3.0, vmax=max(6.0, top))
+            self.ax_ghost.set_title("4. 30m DEM Local Relief", color="#d6dde8", fontsize=9.5)
+        else:
+            self.ax_ghost.imshow(self.persistence_patches[r], cmap="inferno", vmin=0.0, vmax=1.0)
+            overlay = self.edge_overlays[r]
+            ys, xs = np.where(overlay > 0)
+            if len(xs) > 0:
+                self.ax_ghost.scatter(xs, ys, s=2.2, c="#00F0FF", alpha=0.85, linewidths=0)
+            self.ax_ghost.set_title("4. Persistence + Detected Geometry", color="#d6dde8", fontsize=9.5)
         self.ax_ghost.set_xticks([])
         self.ax_ghost.set_yticks([])
 
@@ -180,13 +213,31 @@ class GhostTriageUI:
 
         self.fig.canvas.draw_idle()
 
-    def open_google_maps(self):
+    def _current_coords(self):
         if self.idx >= self.total:
-            return
-        r = int(self.order[self.idx])
-        lat, lon = self._decrypt_current(r)
+            return None, None
+        lat, lon = self._decrypt_current(int(self.order[self.idx]))
         if lat is None:
             print("Could not decrypt coordinates: add COORD_SECRET to your local .env file.")
+        return lat, lon
+
+    def open_kulturenvanteri(self):
+        lat, lon = self._current_coords()
+        if lat is None:
+            return
+        webbrowser.open(KULTURENVANTERI_URL.format(lat=lat, lon=lon))
+        print(f"Opened Kultur Envanteri -> {lat:.5f}, {lon:.5f}")
+
+    def open_corona(self):
+        lat, lon = self._current_coords()
+        if lat is None:
+            return
+        webbrowser.open(CORONA_URL)
+        print(f"Opened CORONA Atlas; search for: {lat:.5f}, {lon:.5f}")
+
+    def open_google_maps(self):
+        lat, lon = self._current_coords()
+        if lat is None:
             return
         url = f"https://www.google.com/maps?q={lat:.5f},{lon:.5f}&t=k"
         webbrowser.open(url)
@@ -232,7 +283,7 @@ class GhostTriageUI:
             rows = [rec for rec in self.decisions.values() if rec["decision"] == label]
             if not rows:
                 continue
-            csv_path = os.path.join(self.log_dir, f"{label}_ghosts.csv")
+            csv_path = os.path.join(self.log_dir, f"{label}_{'mounds' if self.mode == 'mound' else 'ghosts'}.csv")
             new_df = pd.DataFrame(rows)
             if os.path.exists(csv_path) and os.path.getsize(csv_path) > 0:
                 old_df = pd.read_csv(csv_path, dtype={"hash_id": str})
@@ -263,6 +314,10 @@ class GhostTriageUI:
             self.undo()
         elif key in ("g", "m"):
             self.open_google_maps()
+        elif key == "k":
+            self.open_kulturenvanteri()
+        elif key == "c":
+            self.open_corona()
         elif key in ("q", "escape"):
             self.save_decisions()
             plt.close(self.fig)
