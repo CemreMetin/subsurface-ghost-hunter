@@ -11,7 +11,15 @@ import requests
 TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 PROCESS_URL = "https://sh.dataspace.copernicus.eu/api/v1/process"
 
+# Winter wheat heading to early ripening, before July stubble. Shorter windows also mean fewer
+# acquisitions per ORBIT request, and CDSE bills processing units per acquisition.
+SEASON_START = "05-05"
+SEASON_END = "06-20"
+
 # 7 output bands: [R, G, B, NDVI, NDRE, NDMI, NDBI]
+# Per-pixel median over every clear acquisition in the season window. A single least-cloudy scene
+# lands on an arbitrary date (green in one year, ripening in the next), and crop-marks change sign
+# with phenology; the median pins every year to the same mid-window state.
 EVALSCRIPT_7BAND = """
 //VERSION=3
 function setup() {
@@ -19,23 +27,34 @@ function setup() {
     input: [{
       bands: ["B02", "B03", "B04", "B05", "B08", "B8A", "B11", "SCL", "dataMask"]
     }],
-    output: { bands: 7, sampleType: "FLOAT32" }
+    output: { bands: 7, sampleType: "FLOAT32" },
+    mosaicking: "ORBIT"
   };
 }
+// Swath edge, saturated, cloud shadow, cloud medium/high, cirrus, snow
+var BAD_SCL = [0, 1, 3, 8, 9, 10, 11];
 function safeIndex(a, b) {
-  let d = a + b;
+  var d = a + b;
   return d === 0 ? 0 : (a - b) / d;
 }
-function evaluatePixel(s) {
-  // Mask out swath edges, clouds, cloud shadows, cirrus, and snow
-  if (s.dataMask === 0 || [0, 1, 3, 8, 9, 10, 11].includes(s.SCL)) {
+function median(v) {
+  v.sort(function (a, b) { return a - b; });
+  var m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+function evaluatePixel(samples) {
+  var cols = [[], [], [], [], [], [], []];
+  for (var i = 0; i < samples.length; i++) {
+    var s = samples[i];
+    if (s.dataMask === 0 || BAD_SCL.indexOf(Math.round(s.SCL)) !== -1) continue;
+    var vals = [s.B04, s.B03, s.B02, safeIndex(s.B08, s.B04), safeIndex(s.B8A, s.B05),
+                safeIndex(s.B08, s.B11), safeIndex(s.B11, s.B08)];
+    for (var b = 0; b < 7; b++) cols[b].push(vals[b]);
+  }
+  if (cols[0].length === 0) {
     return [0, 0, 0, -9999, -9999, -9999, -9999];
   }
-  let ndvi = safeIndex(s.B08, s.B04);
-  let ndre = safeIndex(s.B8A, s.B05);
-  let ndmi = safeIndex(s.B08, s.B11);
-  let ndbi = safeIndex(s.B11, s.B08);
-  return [s.B04, s.B03, s.B02, ndvi, ndre, ndmi, ndbi];
+  return cols.map(median);
 }
 """
 
@@ -75,10 +94,11 @@ class CdseAuth:
 
 
 def target_years(num_years: int = 5, reference_year: Optional[int] = None) -> List[int]:
-    """Return the last `num_years` spring/early-summer crop-mark seasons."""
+    """Return the last `num_years` crop-mark seasons; the current year counts once its window has closed."""
     now = datetime.now(timezone.utc)
     if reference_year is None:
-        end_year = now.year if (now.month > 5 or (now.month == 5 and now.day >= 20)) else now.year - 1
+        end_month, end_day = (int(v) for v in SEASON_END.split("-"))
+        end_year = now.year if (now.month, now.day) > (end_month, end_day) else now.year - 1
     else:
         end_year = reference_year
     return [end_year - i for i in range(num_years - 1, -1, -1)]
@@ -90,13 +110,14 @@ def fetch_yearly_composite(
     year: int,
     width: int = 256,
     height: int = 256,
-    season_start: str = "05-10",
-    season_end: str = "07-10",
+    season_start: str = SEASON_START,
+    season_end: str = SEASON_END,
     max_cloud_cover: float = 20.0,
 ) -> Tuple[np.ndarray, rasterio.Affine]:
     """
-    Pull the least-cloudy Sentinel-2 L2A composite for one dry-transition season (May-July)
-    directly into RAM via the CDSE Process API.
+    Pull a per-pixel median composite of all clear Sentinel-2 L2A acquisitions in one season
+    window directly into RAM via the CDSE Process API. The window stays a parameter until it is
+    calibrated against real positive controls.
 
     Raises CdseApiError on any non-recoverable API failure. Cloudy seasons are not errors:
     they come back as a valid image with masked pixels.
@@ -117,7 +138,6 @@ def fetch_yearly_composite(
                             "to": f"{year}-{season_end}T23:59:59Z",
                         },
                         "maxCloudCoverage": max_cloud_cover,
-                        "mosaickingOrder": "leastCC",
                     },
                     # Default NEAREST turns 20 m bands into blocky pixels whose staircase edges
                     # look like fake right angles to Canny/Hough.
@@ -178,6 +198,7 @@ def fetch_multiyear_stack(
     bbox: Tuple[float, float, float, float],
     years: List[int],
     size: int = 256,
+    season: Tuple[str, str] = (SEASON_START, SEASON_END),
 ) -> Tuple[List[int], np.ndarray, Optional[rasterio.Affine]]:
     """Download a 5-year (T, 7, H, W) multi-temporal stack for a single grid tile."""
     collected_years: List[int] = []
@@ -185,7 +206,8 @@ def fetch_multiyear_stack(
     transform: Optional[rasterio.Affine] = None
 
     for y in years:
-        arr, tf = fetch_yearly_composite(auth, bbox, y, width=size, height=size)
+        arr, tf = fetch_yearly_composite(auth, bbox, y, width=size, height=size,
+                                         season_start=season[0], season_end=season[1])
         valid_ratio = float(np.mean((arr[3] > -1.0) & np.isfinite(arr[3])))
         if valid_ratio < 0.40:
             continue

@@ -72,7 +72,12 @@ def _stretch_rgb_u8(rgb_median: np.ndarray, valid: np.ndarray) -> np.ndarray:
 
 HOUGH_PARAMS = dict(rho=1, theta=np.pi / 180, threshold=8, minLineLength=8, maxLineGap=3)
 CADASTRE_TOL_DEG = 5.0
-CADASTRE_CORRIDOR_PX = 4
+# Segments within this many px of a median-RGB edge count as visible: Canny on the persistence map
+# traces a visible wall or track a few pixels off its RGB edge.
+RGB_EDGE_BAND_PX = 4
+# Only segments >= 24 px (~190 m) vote for the tile orientation: field boundaries run that long,
+# while the walls of a <= 140 m structure cannot, so a strong building never becomes its own cadastre.
+CADASTRE_MIN_LEN_PX = 24.0
 
 
 def _segments(lines: Optional[np.ndarray]) -> List[Tuple[float, float, float, float]]:
@@ -96,11 +101,10 @@ def _angle_diff(a: float, b: float) -> float:
     return min(d, 180.0 - d)
 
 
-def _is_cadastral(angle: float, length: float, cadastre_angles: Sequence[float]) -> bool:
-    # A +/-1 px endpoint error tilts a short segment by atan(2/L) (~14° at 8 px), so the
-    # tolerance widens for short segments and falls back to CADASTRE_TOL_DEG for long ones.
-    tol = max(CADASTRE_TOL_DEG, math.degrees(math.atan2(2.0, length)))
-    return any(_angle_diff(angle, c) <= tol for c in cadastre_angles)
+def _is_cadastral(angle: float, cadastre_angles: Sequence[float]) -> bool:
+    # Fixed tolerance: widening it for short segments (atan(2/L), ~14° at 8 px) swallowed the walls
+    # of any structure within ~14° of the parcel grid, which segment-level vetos can no longer afford.
+    return any(_angle_diff(angle, c) <= CADASTRE_TOL_DEG for c in cadastre_angles)
 
 
 def _mean_axis(segs: Sequence[Tuple[float, float, float, float]]) -> float:
@@ -124,7 +128,7 @@ def _cadastre_angles(
     A peak only counts as cadastral if its lines are spread over >= min_blocks cells of a 3x3 split:
     a field grid covers the whole tile, a single buried building does not.
     """
-    segs = _segments(lines)
+    segs = [s for s in _segments(lines) if s[3] >= CADASTRE_MIN_LEN_PX]
     if not segs:
         return []
     hist = np.zeros(180, dtype=np.float64)
@@ -132,7 +136,12 @@ def _cadastre_angles(
     for angle, mx, my, length in segs:
         b = int(round(angle)) % 180
         hist[b] += length
-        cells[b].add((min(int(3 * my / h), 2), min(int(3 * mx / w), 2)))
+        # A long boundary crosses several cells, so count every cell along it, not only its midpoint.
+        hx = math.cos(math.radians(angle)) * length / 2.0
+        hy = math.sin(math.radians(angle)) * length / 2.0
+        for f in (-1.0, -0.5, 0.0, 0.5, 1.0):
+            px, py = mx + f * hx, my + f * hy
+            cells[b].add((min(max(int(3 * py / h), 0), 2), min(max(int(3 * px / w), 0), 2)))
 
     tol = int(CADASTRE_TOL_DEG)
     offsets = range(-tol, tol + 1)
@@ -149,84 +158,111 @@ def _cadastre_angles(
     return [axis, (axis + 90.0) % 180.0]
 
 
-def _cadastre_corridor(
-    lines: Optional[np.ndarray],
-    cadastre_angles: Sequence[float],
-    shape: Tuple[int, int],
-    radius: int = CADASTRE_CORRIDOR_PX,
-) -> np.ndarray:
-    """Boolean mask of a thin corridor around the tile's cadastral-aligned line segments."""
-    mask = np.zeros(shape, dtype=np.uint8)
-    if lines is None or not cadastre_angles:
-        return mask > 0
-    for row in np.asarray(lines).reshape(-1, 4):
-        x1, y1, x2, y2 = [int(v) for v in row]
-        length = math.hypot(x2 - x1, y2 - y1)
-        angle = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
-        if length >= 7.0 and _is_cadastral(angle, length, cadastre_angles):
-            cv2.line(mask, (x1, y1), (x2, y2), 1, 1)
-    k = 2 * radius + 1
-    return cv2.dilate(mask, np.ones((k, k), np.uint8), iterations=1) > 0
-
-
 def _split_cadastral(
     lines: Optional[np.ndarray],
     cadastre_angles: Sequence[float],
-    corridor: np.ndarray,
 ) -> Tuple[Optional[np.ndarray], float]:
     """
-    Separate window segments into free geometry and modern cadastre. A segment is cadastral if it
-    runs along a dominant tile orientation, or if its midpoint sits in the corridor around one
-    (the high-pass filter rounds parcel corners into short segments at arbitrary angles).
-    Returns (free_lines or None, length share of cadastral segments).
+    Separate window segments into free geometry and modern cadastre: a segment is cadastral if it
+    runs along a dominant tile orientation (parallel side lobes go later in _drop_echoes).
+    Returns (free_lines or None, total length of cadastral segments).
     """
     if lines is None or len(lines) == 0:
         return None, 0.0
-    free, cad_len, total_len = [], 0.0, 0.0
-    h, w = corridor.shape
+    free, cad_len = [], 0.0
     for row in np.asarray(lines).reshape(-1, 4):
         x1, y1, x2, y2 = [float(v) for v in row]
         length = math.hypot(x2 - x1, y2 - y1)
         if length < 7.0:
             continue
         angle = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
-        my = min(int(round((y1 + y2) / 2.0)), h - 1)
-        mx = min(int(round((x1 + x2) / 2.0)), w - 1)
-        total_len += length
-        if _is_cadastral(angle, length, cadastre_angles) or corridor[my, mx]:
+        if _is_cadastral(angle, cadastre_angles):
             cad_len += length
         else:
             free.append(row)
-    ratio = cad_len / total_len if total_len > 0.0 else 0.0
-    return (np.asarray(free).reshape(-1, 1, 4) if free else None), ratio
+    return (np.asarray(free).reshape(-1, 1, 4) if free else None), cad_len
 
 
-def _split_infra(
+def _split_by_mask(
     lines: Optional[np.ndarray],
-    infra_mask: Optional[np.ndarray],
+    mask: Optional[np.ndarray],
     min_overlap: float = 0.5,
 ) -> Tuple[Optional[np.ndarray], float]:
     """
-    Drop segments that run along mapped OSM roads/waterways (>= min_overlap of sampled points
-    inside the buffered mask). Returns (remaining lines or None, length share of OSM segments).
+    Drop segments that run along a mask (OSM roads/waterways, or edges visible in median RGB):
+    >= min_overlap of sampled points inside it. Returns (remaining lines or None, dropped length).
     """
-    if lines is None or len(lines) == 0 or infra_mask is None or not infra_mask.any():
+    if lines is None or len(lines) == 0 or mask is None or not mask.any():
         return lines, 0.0
-    h, w = infra_mask.shape
-    keep, infra_len, total_len = [], 0.0, 0.0
+    h, w = mask.shape
+    keep, dropped_len = [], 0.0
     for row in np.asarray(lines).reshape(-1, 4):
         x1, y1, x2, y2 = [float(v) for v in row]
         length = math.hypot(x2 - x1, y2 - y1)
         n = max(int(length), 2)
         xs = np.clip(np.round(np.linspace(x1, x2, n)).astype(int), 0, w - 1)
         ys = np.clip(np.round(np.linspace(y1, y2, n)).astype(int), 0, h - 1)
-        total_len += length
-        if float(np.mean(infra_mask[ys, xs])) >= min_overlap:
-            infra_len += length
+        if float(np.mean(mask[ys, xs])) >= min_overlap:
+            dropped_len += length
         else:
             keep.append(row)
-    ratio = infra_len / total_len if total_len > 0.0 else 0.0
-    return (np.asarray(keep).reshape(-1, 1, 4) if keep else None), ratio
+    return (np.asarray(keep).reshape(-1, 1, 4) if keep else None), dropped_len
+
+
+def _drop_echoes(
+    free_lines: Optional[np.ndarray],
+    all_lines: Optional[np.ndarray],
+    band_px: float = 12.0,
+    tol_deg: float = 8.0,
+) -> Tuple[Optional[np.ndarray], float]:
+    """
+    The sigma-9 high-pass leaves parallel side-lobe edges beside every strong line. Once a modern
+    line is stripped, a free segment parallel to it (<= tol_deg) within band_px of it is its echo.
+    Returns (remaining lines or None, dropped length).
+    """
+    if free_lines is None or all_lines is None:
+        return free_lines, 0.0
+    free_rows = [tuple(int(v) for v in r) for r in np.asarray(free_lines).reshape(-1, 4)]
+    free_set = set(free_rows)
+    stripped = []
+    for r in np.asarray(all_lines).reshape(-1, 4):
+        x1, y1, x2, y2 = [float(v) for v in r]
+        length = math.hypot(x2 - x1, y2 - y1)
+        if tuple(int(v) for v in r) not in free_set and length >= 7.0:
+            angle = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
+            stripped.append((angle, x1, y1, (x2 - x1) / length, (y2 - y1) / length, length))
+    if not stripped:
+        return free_lines, 0.0
+
+    keep, dropped_len = [], 0.0
+    for row in free_rows:
+        x1, y1, x2, y2 = [float(v) for v in row]
+        length = math.hypot(x2 - x1, y2 - y1)
+        angle = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
+        mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        echo = False
+        for s_angle, sx, sy, ux, uy, s_len in stripped:
+            if _angle_diff(angle, s_angle) > tol_deg:
+                continue
+            along = (mx - sx) * ux + (my - sy) * uy
+            across = abs(-(mx - sx) * uy + (my - sy) * ux)
+            if across <= band_px and -band_px <= along <= s_len + band_px:
+                echo = True
+                break
+        if echo:
+            dropped_len += length
+        else:
+            keep.append(row)
+    return (np.asarray(keep).reshape(-1, 1, 4) if keep else None), dropped_len
+
+
+def _draw_lines(lines: Optional[np.ndarray], size: int) -> np.ndarray:
+    overlay = np.zeros((size, size), dtype=np.uint8)
+    if lines is not None:
+        for row in np.asarray(lines).reshape(-1, 4):
+            lx1, ly1, lx2, ly2 = [int(v) for v in row]
+            cv2.line(overlay, (lx1, ly1), (lx2, ly2), 255, 1, cv2.LINE_AA)
+    return overlay
 
 
 def _count_roman_geometry(lines: Optional[np.ndarray]) -> Tuple[int, int, int]:
@@ -329,10 +365,14 @@ def _extract_byproducts(
 
 
 def _persistence(z_arr: np.ndarray, valid_stack: np.ndarray, denom: np.ndarray, thresh: float = 1.05) -> np.ndarray:
-    """Fraction of valid years where the anomaly keeps the same sign beyond +/- thresh."""
+    """
+    Net sign persistence |pos - neg| over valid years beyond +/- thresh. A buried wall (3-/0+) keeps
+    0.6, while a rotating-crop parcel edge that flips sign (3+/2-) drops to 0.2; max(pos, neg) would
+    score both >= 0.6 because any 5 strong years always hold a 3-year same-sign majority.
+    """
     neg = np.sum((z_arr < -thresh) & valid_stack, axis=0) / denom
     pos = np.sum((z_arr > thresh) & valid_stack, axis=0) / denom
-    return np.maximum(neg, pos)
+    return np.abs(pos - neg)
 
 
 def analyze_multiyear_tile(
@@ -344,6 +384,7 @@ def analyze_multiyear_tile(
     stride: int = 64,
     max_candidates_per_tile: int = 2,
     infra_mask: Optional[np.ndarray] = None,
+    settlement_mask: Optional[np.ndarray] = None,
 ) -> Tuple[List[GhostCandidate], List[ByproductDetection], Dict[str, int]]:
     """
     Stack a 5-year (T, 7, H, W) Sentinel-2 cube like a long-exposure photograph:
@@ -408,7 +449,12 @@ def analyze_multiyear_tile(
     denom = np.maximum(valid_count, 1).astype(np.float32)
     # Single-band NDVI z-noise is ~N(0,1), so the 1.05 cut used for the old 3-band blend lets
     # plain noise look persistent; 1.5 sigma keeps random same-sign streaks rare.
-    temporal_persistence = np.where(good_pixel, _persistence(ndvi_arr, valid_stack, denom, 1.5), 0.0).astype(np.float32)
+    # Sign test on a 1 px-smoothed z: with 0.5-1 px inter-year jitter a wall-edge pixel otherwise
+    # lands in the positive high-pass halo of the room beside it in some years, and |pos - neg| cancels.
+    ndvi_sign_arr = np.stack(
+        [cv2.GaussianBlur(np.nan_to_num(ndvi_arr[i], nan=0.0), (0, 0), 1.0) for i in range(t_count)]
+    )
+    temporal_persistence = np.where(good_pixel, _persistence(ndvi_sign_arr, valid_stack, denom, 1.5), 0.0).astype(np.float32)
     support_persistence = np.where(good_pixel, _persistence(support_arr, valid_stack, denom), 0.0).astype(np.float32)
 
     persist_pos_ndmi = np.where(
@@ -425,6 +471,8 @@ def analyze_multiyear_tile(
     rgb_smooth = cv2.GaussianBlur(rgb_gray, (0, 0), sigmaX=0.8, sigmaY=0.8)
     rgb_edges = cv2.Canny(rgb_smooth, 70, 160)
     rgb_edges_dilated = cv2.dilate(rgb_edges, np.ones((5, 5), np.uint8), iterations=1) > 0
+    k_band = 2 * RGB_EDGE_BAND_PX + 1
+    rgb_edge_band = cv2.dilate(rgb_edges, np.ones((k_band, k_band), np.uint8), iterations=1) > 0
 
     # Geometry signal from native 10 m NDVI only. Soft persistence weighting + mild smoothing
     # tolerates 0.5-1.0 px inter-year jitter.
@@ -438,7 +486,6 @@ def analyze_multiyear_tile(
     tile_edges[invalid_border] = 0
     tile_lines = cv2.HoughLinesP(tile_edges, **HOUGH_PARAMS)
     cadastre_angles = _cadastre_angles(tile_lines, h, w)
-    corridor = _cadastre_corridor(tile_lines, cadastre_angles, (h, w))
 
     candidates: List[GhostCandidate] = []
 
@@ -453,26 +500,36 @@ def analyze_multiyear_tile(
             edges[invalid_border[y : y + window_size, x : x + window_size]] = 0
 
             lines = cv2.HoughLinesP(edges, **HOUGH_PARAMS)
-            win_infra = None if infra_mask is None else infra_mask[y : y + window_size, x : x + window_size]
-            non_infra_lines, infra_ratio = _split_infra(lines, win_infra)
-            free_lines, cadastre_ratio = _split_cadastral(
-                non_infra_lines, cadastre_angles, corridor[y : y + window_size, x : x + window_size]
-            )
+            if int(np.sum(_draw_lines(lines, window_size) > 0)) < 20:
+                continue
+
+            # Strip modern segments one by one (mapped infrastructure, RGB-visible edges, cadastre)
+            # so a buried structure survives next to a road or parcel edge in the same window.
+            win = (slice(y, y + window_size), slice(x, x + window_size))
+            win_infra = None if infra_mask is None else infra_mask[win]
+            win_built = None if settlement_mask is None else settlement_mask[win]
+            win_rgb_edges = rgb_edges_dilated[y : y + window_size, x : x + window_size]
+            kept, built_len = _split_by_mask(lines, win_built)
+            kept, infra_len = _split_by_mask(kept, win_infra)
+            kept, visible_len = _split_by_mask(kept, rgb_edge_band[y : y + window_size, x : x + window_size])
+            free_lines, cad_len = _split_cadastral(kept, cadastre_angles)
+            removed = {"BUILT_UP": built_len, "OSM_INFRA": infra_len, "SURFACE_VISIBLE": visible_len, "CADASTRE_ALIGNED": cad_len}
+            dominant = max(removed, key=removed.get)
+            free_lines, echo_len = _drop_echoes(free_lines, lines)
+            removed[dominant] += echo_len
+            free_len = sum(seg[3] for seg in _segments(free_lines))
             line_count, ortho_pairs, parallel_pairs = _count_roman_geometry(free_lines)
+            mean_ndbi = float(np.mean(median_ndbi[y : y + window_size, x : x + window_size][win_valid]))
 
-            overlay = np.zeros((window_size, window_size), dtype=np.uint8)
-            if lines is not None:
-                for row in np.asarray(lines).reshape(-1, 4):
-                    lx1, ly1, lx2, ly2 = [int(v) for v in row]
-                    cv2.line(overlay, (lx1, ly1), (lx2, ly2), 255, 1, cv2.LINE_AA)
-
+            overlay = _draw_lines(free_lines, window_size)
             line_mask = overlay > 0
             line_px = int(np.sum(line_mask))
             if line_px < 20:
+                key = dominant if removed[dominant] > 0.0 else "NO_GEOMETRY"
+                veto_stats[key] = veto_stats.get(key, 0) + 1
                 continue
 
-            # Measure how much of the detected geometry is already visible in RGB
-            win_rgb_edges = rgb_edges_dilated[y : y + window_size, x : x + window_size]
+            # Share of the remaining geometry that still touches RGB-visible edges
             rgb_visibility = float(np.sum(line_mask & win_rgb_edges)) / float(line_px)
 
             win_pers = temporal_persistence[y : y + window_size, x : x + window_size]
@@ -480,7 +537,6 @@ def analyze_multiyear_tile(
             mean_pers = float(np.percentile(win_pers[pers_band], 75))
             win_support = support_persistence[y : y + window_size, x : x + window_size]
             support_pers = float(np.percentile(win_support[pers_band], 75))
-            mean_ndbi = float(np.mean(median_ndbi[y : y + window_size, x : x + window_size][win_valid]))
 
             # Ghost Index: reward persistent geometry, divide by visible RGB clutter.
             # 20 m NDRE/NDMI agreement only scales the score (0.8x-1.2x); it never draws lines.
@@ -492,8 +548,6 @@ def analyze_multiyear_tile(
             metrics = {
                 "mean_ndbi": mean_ndbi,
                 "rgb_visibility": rgb_visibility,
-                "infra_ratio": infra_ratio,
-                "cadastre_ratio": cadastre_ratio,
                 "temporal_persistence": mean_pers,
                 "line_count": line_count,
                 "ortho_pairs": ortho_pairs,
@@ -503,6 +557,9 @@ def analyze_multiyear_tile(
             passed, reason = run_archaeo_vetos(metrics)
             if not passed:
                 key = reason.split(" ")[0]
+                # Too little geometry left because modern lines dominated: keep the modern label.
+                if key == "NO_GEOMETRY" and removed[dominant] > free_len:
+                    key = dominant
                 veto_stats[key] = veto_stats.get(key, 0) + 1
                 continue
 

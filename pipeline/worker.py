@@ -15,7 +15,7 @@ from core.state import append_csv_rows, load_cursor, save_cursor
 from pipeline.cdse import CdseApiError, CdseAuth, fetch_multiyear_stack, target_years
 from pipeline.ghost_math import ByproductDetection, GhostCandidate, analyze_multiyear_tile
 from pipeline.grid import generate_corridor_tiles, generate_grid_tiles, parse_bbox, parse_corridors
-from pipeline.osm import fetch_infra_ways, rasterize_infra
+from pipeline.osm import fetch_osm_ways, rasterize_infra, rasterize_settlement
 
 DATA_DIR = "data"
 PENDING_DIR = "pending_candidates"
@@ -137,7 +137,7 @@ def run_batch() -> None:
     )
 
     tile_km = float(os.environ.get("TILE_KM", "2.0"))
-    batch_tiles = int(os.environ.get("BATCH_TILES", "8"))
+    batch_tiles = int(os.environ.get("BATCH_TILES", "6"))
     num_years = int(os.environ.get("STACK_YEARS", "5"))
     dry_run = os.environ.get("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
 
@@ -177,21 +177,26 @@ def run_batch() -> None:
     batch_error = None
     osm_unavailable = 0
 
+    # One Overpass request for the whole batch; failure only means analysing without OSM masks.
+    ways, osm_status = fetch_osm_ways([tile.bbox for tile in batch])
+    if ways is None:
+        print(f"OSM masks unavailable for this batch ({osm_status}); continuing without them.")
+
     for tile in batch:
         try:
             got_years, stack, transform = fetch_multiyear_stack(auth, tile.bbox, years, size=256)
             if transform is None or len(got_years) < 3:
                 print(f"Tile #{tile.index}: too few clear seasons ({len(got_years)}), skipping.")
             else:
-                ways, osm_status = fetch_infra_ways(tile.bbox)
                 if ways is None:
                     osm_unavailable += 1
-                    print(f"Tile #{tile.index}: OSM mask unavailable ({osm_status}); continuing without it.")
-                    infra_mask = None
+                    infra_mask = settlement_mask = None
                 else:
                     infra_mask = rasterize_infra(ways, transform, stack.shape[-2:])
+                    settlement_mask = rasterize_settlement(ways, transform, stack.shape[-2:])
                 cands, bps, vetos = analyze_multiyear_tile(
-                    tile.index, got_years, stack, transform, infra_mask=infra_mask
+                    tile.index, got_years, stack, transform,
+                    infra_mask=infra_mask, settlement_mask=settlement_mask,
                 )
                 all_candidates.extend(cands)
                 all_byproducts.extend(bps)

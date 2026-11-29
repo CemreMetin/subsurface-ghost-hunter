@@ -14,7 +14,7 @@ from core.state import load_cursor, save_cursor
 from pipeline.cdse import CdseApiError, fetch_yearly_composite
 from pipeline.ghost_math import _count_roman_geometry, analyze_multiyear_tile
 from pipeline.grid import generate_corridor_tiles, generate_grid_tiles, parse_bbox, parse_corridors
-from pipeline.osm import fetch_infra_ways, rasterize_infra
+from pipeline.osm import OVERPASS_URLS, fetch_osm_ways, rasterize_infra, rasterize_settlement
 
 
 def _make_5year_stack(
@@ -134,9 +134,16 @@ class TestGhostPipeline(unittest.TestCase):
         cands, _, _ = analyze_multiyear_tile(2, years, stack, tf)
         self.assertEqual(len(cands), 0)
 
-    def test_modern_concrete_vetoed(self) -> None:
+    def test_mapped_settlement_vetoed_but_bare_soil_ndbi_is_not(self) -> None:
+        # Dry bare soil reaches NDBI > 0.08; without an OSM settlement it must not count as built-up.
         years, stack, tf = _make_5year_stack(buried_roman_villa=True, modern_concrete=True)
         cands, _, vetos = analyze_multiyear_tile(3, years, stack, tf)
+        self.assertGreaterEqual(len(cands), 1)
+        self.assertNotIn("BUILT_UP", vetos)
+
+        village = np.zeros((256, 256), dtype=bool)
+        village[10:95, 10:95] = True
+        cands, _, vetos = analyze_multiyear_tile(3, years, stack, tf, settlement_mask=village)
         self.assertEqual(len(cands), 0)
         self.assertGreater(vetos.get("BUILT_UP", 0), 0)
 
@@ -234,19 +241,47 @@ class TestCorridorsAndOsm(unittest.TestCase):
 
     def test_overpass_failure_falls_back_without_raising(self) -> None:
         busy = mock.Mock(ok=False, status_code=429)
-        with mock.patch("pipeline.osm.requests.post", side_effect=[busy, busy]) as post, \
+        with mock.patch("pipeline.osm.requests.post", side_effect=[busy] * len(OVERPASS_URLS)) as post, \
                 mock.patch("pipeline.osm.time.sleep"):
-            ways, reason = fetch_infra_ways((34.5, 37.8, 34.52, 37.82))
+            ways, reason = fetch_osm_ways((34.5, 37.8, 34.52, 37.82))
         self.assertIsNone(ways)
-        self.assertEqual(post.call_count, 2)
+        self.assertEqual([c.args[0] for c in post.call_args_list], list(OVERPASS_URLS))
         self.assertEqual(reason, "HTTP 429")
         self.assertNotIn("34.5", reason)
 
         with mock.patch("pipeline.osm.requests.post", side_effect=requests.Timeout("slow")), \
                 mock.patch("pipeline.osm.time.sleep"):
-            ways, reason = fetch_infra_ways((34.5, 37.8, 34.52, 37.82))
+            ways, reason = fetch_osm_ways((34.5, 37.8, 34.52, 37.82))
         self.assertIsNone(ways)
         self.assertIn("Timeout", reason)
+
+    def test_overpass_mirror_fallback_and_one_query_per_batch(self) -> None:
+        bad, ok = mock.Mock(ok=False, status_code=502), mock.Mock(ok=True, status_code=200)
+        ok.json.return_value = {"elements": []}
+        boxes = [(34.5, 37.8, 34.52, 37.82), (34.6, 37.9, 34.62, 37.92)]
+        with mock.patch("pipeline.osm.requests.post", side_effect=[bad, ok]) as post, \
+                mock.patch("pipeline.osm.time.sleep"):
+            ways, reason = fetch_osm_ways(boxes)
+        self.assertEqual((ways, reason), ([], "ok"))
+        self.assertEqual(post.call_args_list[1].args[0], OVERPASS_URLS[1])
+        query = post.call_args.kwargs["data"]["data"]
+        self.assertIn("37.8,34.5,37.82,34.52", query)
+        self.assertIn("37.9,34.6,37.92,34.62", query)
+        self.assertIn('"building"', query)
+
+    def test_settlement_polygons_filled_roads_excluded(self) -> None:
+        tf = from_bounds(34.50, 37.80, 34.523, 37.818, 256, 256)
+        square = [{"lon": lo, "lat": la} for lo, la in
+                  [(34.505, 37.805), (34.510, 37.805), (34.510, 37.810), (34.505, 37.810), (34.505, 37.805)]]
+        ways = [{"tags": {"landuse": "residential"}, "geometry": square},
+                {"tags": {"landuse": "farmland"}, "geometry": square},
+                {"tags": {"highway": "track"}, "geometry": square[:2]}]
+        mask = rasterize_settlement(ways, tf, (256, 256))
+        cx, cy = (~tf @ (34.5075, 37.8075))
+        self.assertTrue(mask[int(cy), int(cx)])
+        self.assertFalse(mask[5, 250])
+        self.assertFalse(rasterize_settlement(ways[1:], tf, (256, 256)).any())
+        self.assertFalse(rasterize_infra(ways[:2], tf, (256, 256)).any())
 
     def test_overpass_ways_rasterized_with_buffer(self) -> None:
         tf = from_bounds(34.50, 37.80, 34.523, 37.818, 256, 256)
@@ -256,7 +291,7 @@ class TestCorridorsAndOsm(unittest.TestCase):
             {"tags": {"highway": "track"}, "geometry": [{"lon": 34.501, "lat": lat}, {"lon": 34.522, "lat": lat}]},
         ]}
         with mock.patch("pipeline.osm.requests.post", return_value=ok):
-            ways, reason = fetch_infra_ways((34.50, 37.80, 34.523, 37.818))
+            ways, reason = fetch_osm_ways((34.50, 37.80, 34.523, 37.818))
         self.assertEqual(reason, "ok")
         mask = rasterize_infra(ways, tf, (256, 256))
         row = int(round((~tf @ (34.51, lat))[1]))

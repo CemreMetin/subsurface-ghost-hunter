@@ -1,10 +1,10 @@
 """
-Injection-recovery completeness (A1) and false-positive (A2) benchmark for the frozen V5 detector.
+Injection-recovery completeness (A1) and false-positive (A2) benchmark for the ghost detector.
 
 A2: run analyze_multiyear_tile unchanged on background tiles with nothing injected and report
     every surviving candidate as a false positive, normalised to FP / 100 km².
 A1: inject rotated, multi-room buried foundations (outer wall + interior cross walls) into the
-    same backgrounds with 0.5-1 px inter-year registration jitter, and measure how often V5
+    same backgrounds with 0.5-1 px inter-year registration jitter, and measure how often the detector
     returns a candidate window that contains the injected structure.
 
 Backgrounds:
@@ -35,7 +35,7 @@ DEFAULT_CONTRASTS = (0.04, 0.08, 0.12, 0.18, 0.25)
 TILE_PX = 256
 WINDOW_PX = 96  # analyze_multiyear_tile default window_size
 CACHE_DIR = Path("data/benchmark_cache")
-FIG_PATH = Path("journal/figures/v5_injection_recovery.png")
+FIG_DIR = Path("journal/figures")
 
 # Crop-mark response of the 20 m bands relative to NDVI (same ratios as the pipeline tests).
 NDRE_RATIO = 0.9
@@ -49,6 +49,7 @@ class BackgroundTile:
     stack: np.ndarray  # (T, 7, H, W)
     transform: Affine
     infra_mask: Optional[np.ndarray] = None
+    settlement_mask: Optional[np.ndarray] = None
     good: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -162,22 +163,28 @@ def _load_dotenv(path: str = ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+# Window used by the caches written before the season became a cache key.
+LEGACY_SEASON = ("05-10", "07-10")
+
+
 def load_live_backgrounds(
     n_tiles: int,
     tile_km: float,
     tile_indices: Optional[Sequence[int]] = None,
     refresh: bool = False,
+    season: Optional[Tuple[str, str]] = None,
 ) -> List[BackgroundTile]:
-    """Fetch (or load from cache) real TARGET_BBOX tiles with their 5-year stack and OSM mask."""
-    from pipeline.cdse import CdseApiError, CdseAuth, fetch_multiyear_stack, target_years
+    """Fetch (or load from cache) real TARGET_BBOX tiles with their 5-year stack and OSM masks."""
+    from pipeline.cdse import SEASON_END, SEASON_START, CdseApiError, CdseAuth, fetch_multiyear_stack, target_years
     from pipeline.grid import generate_grid_tiles, parse_bbox
-    from pipeline.osm import fetch_infra_ways, rasterize_infra
+    from pipeline.osm import fetch_osm_ways, rasterize_infra, rasterize_settlement
 
     _load_dotenv()
     missing = [k for k in ("CDSE_CLIENT_ID", "CDSE_CLIENT_SECRET", "TARGET_BBOX") if not os.environ.get(k, "").strip()]
     if missing:
         raise SystemExit(f"Live mode needs {', '.join(missing)} in the environment or .env.")
 
+    season = tuple(season or (SEASON_START, SEASON_END))
     tiles = generate_grid_tiles(parse_bbox(os.environ["TARGET_BBOX"]), tile_km=tile_km)
     if tile_indices:
         picked = [i for i in tile_indices if 0 <= i < len(tiles)]
@@ -187,45 +194,72 @@ def load_live_backgrounds(
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     auth = None
-    out: List[BackgroundTile] = []
+    dirty = set()
+    loaded: List[Tuple[int, Dict[str, np.ndarray]]] = []
     for idx in picked:
         tile = tiles[idx]
         cache = CACHE_DIR / f"tile_{idx:04d}.npz"
+        data = None
         if cache.exists() and not refresh:
-            data = np.load(cache)
+            with np.load(cache) as f:
+                data = {k: f[k] for k in f.files}
+            if "season" not in data:
+                data["season"] = np.array(LEGACY_SEASON)
+                dirty.add(idx)
+            cached_season = tuple(str(v) for v in data.get("season", LEGACY_SEASON))
             # The index alone is ambiguous if TARGET_BBOX changed, so the cache stores its bbox.
-            if np.allclose(data["bbox"], tile.bbox) and list(data["requested_years"]) == years:
-                mask = data["infra_mask"] if bool(data["osm_ok"]) else None
-                out.append(BackgroundTile(f"tile-{idx}", [int(y) for y in data["years"]], data["stack"],
-                                          Affine(*data["transform"]), mask))
+            if np.allclose(data["bbox"], tile.bbox) and list(data["requested_years"]) == years \
+                    and cached_season == season:
                 print(f"Tile #{idx}: loaded from cache.")
+            else:
+                data = None
+        if data is None:
+            try:
+                if auth is None:
+                    auth = CdseAuth(os.environ["CDSE_CLIENT_ID"], os.environ["CDSE_CLIENT_SECRET"])
+                got_years, stack, transform = fetch_multiyear_stack(auth, tile.bbox, years, size=TILE_PX, season=season)
+            except CdseApiError as err:
+                print(f"Tile #{idx}: CDSE failure ({err}); stopping live fetch.")
+                break
+            if transform is None or len(got_years) < 3:
+                print(f"Tile #{idx}: too few clear seasons ({len(got_years)}), skipped.")
                 continue
-        try:
-            if auth is None:
-                auth = CdseAuth(os.environ["CDSE_CLIENT_ID"], os.environ["CDSE_CLIENT_SECRET"])
-            got_years, stack, transform = fetch_multiyear_stack(auth, tile.bbox, years, size=TILE_PX)
-        except CdseApiError as err:
-            print(f"Tile #{idx}: CDSE failure ({err}); stopping live fetch.")
-            break
-        if transform is None or len(got_years) < 3:
-            print(f"Tile #{idx}: too few clear seasons ({len(got_years)}), skipped.")
-            continue
-        ways, status = fetch_infra_ways(tile.bbox)
-        mask = rasterize_infra(ways, transform, stack.shape[-2:]) if ways is not None else None
-        if mask is None:
-            print(f"Tile #{idx}: OSM mask unavailable ({status}); benchmarking without it.")
-        np.savez_compressed(
-            cache,
-            bbox=np.array(tile.bbox),
-            requested_years=np.array(years),
-            years=np.array(got_years),
-            stack=stack,
-            transform=np.array(tuple(transform)[:6]),
-            infra_mask=mask if mask is not None else np.zeros(stack.shape[-2:], bool),
-            osm_ok=np.array(mask is not None),
-        )
-        out.append(BackgroundTile(f"tile-{idx}", got_years, stack, transform, mask))
-        print(f"Tile #{idx}: fetched {len(got_years)} seasons and cached.")
+            data = {
+                "bbox": np.array(tile.bbox),
+                "requested_years": np.array(years),
+                "season": np.array(season),
+                "years": np.array(got_years),
+                "stack": stack,
+                "transform": np.array(tuple(transform)[:6]),
+                "osm_ok": np.array(False),
+            }
+            dirty.add(idx)
+            print(f"Tile #{idx}: fetched {len(got_years)} seasons.")
+        loaded.append((idx, data))
+
+    # One Overpass request for every tile still missing its OSM masks (old caches lack settlements).
+    need = [(idx, d) for idx, d in loaded if not (bool(d["osm_ok"]) and "settlement_mask" in d)]
+    if need:
+        ways, status = fetch_osm_ways([tiles[idx].bbox for idx, _ in need])
+        if ways is None:
+            print(f"OSM masks unavailable for {len(need)} tiles ({status}); benchmarking without them.")
+        else:
+            for idx, d in need:
+                tf, shape = Affine(*d["transform"]), d["stack"].shape[-2:]
+                d.update(infra_mask=rasterize_infra(ways, tf, shape),
+                         settlement_mask=rasterize_settlement(ways, tf, shape), osm_ok=np.array(True))
+                dirty.add(idx)
+    for idx, d in loaded:
+        if idx in dirty:
+            np.savez_compressed(CACHE_DIR / f"tile_{idx:04d}.npz", **d)
+
+    out: List[BackgroundTile] = []
+    for idx, d in loaded:
+        osm_ok = bool(d["osm_ok"]) and "settlement_mask" in d
+        out.append(BackgroundTile(
+            f"tile-{idx}", [int(y) for y in d["years"]], d["stack"], Affine(*d["transform"]),
+            d["infra_mask"] if osm_ok else None, d["settlement_mask"] if osm_ok else None,
+        ))
     return out
 
 
@@ -238,7 +272,8 @@ def run_false_positive(backgrounds: Sequence[BackgroundTile], tile_km: float) ->
     centers: List[List[Tuple[float, float]]] = []
     n_fp = 0
     for i, bg in enumerate(backgrounds):
-        cands, _, tile_vetos = analyze_multiyear_tile(i, bg.years, bg.stack, bg.transform, infra_mask=bg.infra_mask)
+        cands, _, tile_vetos = analyze_multiyear_tile(i, bg.years, bg.stack, bg.transform,
+                                                      infra_mask=bg.infra_mask, settlement_mask=bg.settlement_mask)
         n_fp += len(cands)
         centers.append(_candidate_centers(cands, bg.transform))
         for k, v in tile_vetos.items():
@@ -365,7 +400,8 @@ def run_completeness(
                     continue
                 bg = backgrounds[b]
                 stack = inject_structure(bg.stack, rng, center, size_px, contrast, active_years)
-                cands, _, _ = analyze_multiyear_tile(b, bg.years, stack, bg.transform, infra_mask=bg.infra_mask)
+                cands, _, _ = analyze_multiyear_tile(b, bg.years, stack, bg.transform,
+                                                     infra_mask=bg.infra_mask, settlement_mask=bg.settlement_mask)
                 counts[i, j] += 1
                 hits += _recovered(_candidate_centers(cands, bg.transform), center)
             recovery[i, j] = hits / counts[i, j] if counts[i, j] else np.nan
@@ -395,7 +431,8 @@ def save_figure(
     sizes_m: Sequence[float],
     contrasts: Sequence[float],
     subtitle: str,
-    out_path: Path = FIG_PATH,
+    out_path: Path,
+    version: str = "V6",
 ) -> Path:
     import matplotlib
 
@@ -421,10 +458,10 @@ def save_figure(
     for spine in ax.spines.values():
         spine.set_color("#2a3242")
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
-    cbar.set_label("V5 recovery probability (%)", color=TEXT, fontsize=9.5)
+    cbar.set_label(f"{version} recovery probability (%)", color=TEXT, fontsize=9.5)
     cbar.ax.tick_params(colors=MUTED, labelsize=8.5)
     cbar.outline.set_edgecolor("#2a3242")
-    fig.suptitle("Subsurface Ghost Hunter — V5 Injection-Recovery Completeness",
+    fig.suptitle(f"Subsurface Ghost Hunter — {version} Injection-Recovery Completeness",
                  color=TEXT, fontsize=12.5, fontweight="bold", y=0.97)
     ax.set_title(subtitle, color=MUTED, fontsize=8.8, pad=10)
     fig.tight_layout()
@@ -452,7 +489,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--background", choices=("parcels", "field"), default="parcels",
                         help="synthetic mode: realistic parcel clutter, or a single-field control")
     parser.add_argument("--refresh-cache", action="store_true")
+    parser.add_argument("--season", default="", help="live mode: MM-DD:MM-DD window, default pipeline.cdse")
     parser.add_argument("--save-fig", action="store_true")
+    parser.add_argument("--version", default="V6", help="detector version shown on the figure")
+    parser.add_argument("--fig-path", default="",
+                        help="default journal/figures/<version>_injection_recovery_<mode>.png")
     args = parser.parse_args(argv)
 
     sizes, contrasts = _floats(args.sizes), _floats(args.contrasts)
@@ -461,7 +502,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         backgrounds = [synthetic_background(args.seed * 1000 + i, clutter=clutter) for i in range(args.tiles)]
     else:
         indices = [int(x) for x in args.tile_indices.split(",") if x.strip()]
-        backgrounds = load_live_backgrounds(args.tiles, args.tile_km, indices or None, args.refresh_cache)
+        season = tuple(args.season.split(":")) if args.season else None
+        backgrounds = load_live_backgrounds(args.tiles, args.tile_km, indices or None, args.refresh_cache, season)
     if not backgrounds:
         print("No background tiles available.", file=sys.stderr)
         return 1
@@ -471,7 +513,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"\nA2 false positives ({mode_label}, {fp.n_tiles} tiles, {fp.n_tiles * args.tile_km ** 2:.0f} km²):")
     print(f"  candidates on untouched tiles: {fp.n_fp}  ->  FP / 100 km² = {fp.fp_per_100km2:.1f}")
     print(f"  veto distribution: {dict(sorted(fp.vetos.items(), key=lambda kv: -kv[1]))}")
-    print("  note: V5 keeps at most 2 candidates per tile, so FP / 100 km² is capped at "
+    print("  note: the detector keeps at most 2 candidates per tile, so FP / 100 km² is capped at "
           f"{fp_per_100km2(2, 1, args.tile_km):.0f}.")
 
     print(f"\nA1 injection-recovery (crop-mark active {args.active_years}/5 years, {args.trials} trials per cell):")
@@ -490,7 +532,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         subtitle = (f"Background: {mode_label} ({fp.n_tiles} tiles) · FP / 100 km² = {fp.fp_per_100km2:.1f} · "
                     f"active {args.active_years}/5 yrs · {args.trials} trials/cell · "
                     f"chance floor {100 * null_rate:.0f}% · jitter 0.5-1 px")
-        print(f"\nSaved figure: {save_figure(recovery, sizes, contrasts, subtitle)}")
+        fig_path = Path(args.fig_path) if args.fig_path else \
+            FIG_DIR / f"{args.version.lower()}_injection_recovery_{args.mode}.png"
+        print(f"\nSaved figure: {save_figure(recovery, sizes, contrasts, subtitle, fig_path, args.version)}")
     return 0
 
 
