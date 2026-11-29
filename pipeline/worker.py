@@ -137,7 +137,7 @@ def run_batch() -> None:
     )
 
     tile_km = float(os.environ.get("TILE_KM", "2.0"))
-    batch_tiles = int(os.environ.get("BATCH_TILES", "6"))
+    batch_tiles = int(os.environ.get("BATCH_TILES", "5"))
     num_years = int(os.environ.get("STACK_YEARS", "5"))
     dry_run = os.environ.get("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
 

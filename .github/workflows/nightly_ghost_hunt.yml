@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       batch_tiles:
-        description: 'Number of 2x2 km tiles to scan in this run (default: 6, about 53 CDSE PU each)'
+        description: 'Number of 2x2 km tiles to scan in this run (default: 5, about 44 CDSE PU each)'
         required: false
-        default: '6'
+        default: '5'
         type: string
       dry_run:
         description: 'Dry run mode (skip commits and Telegram)'
@@ -57,8 +57,9 @@ jobs:
           IGNORE_SALT: ${{ secrets.IGNORE_SALT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # 6 tiles x ~53 PU x 30 nights stays under the 10,000 PU/month free CDSE quota.
-          BATCH_TILES: ${{ inputs.batch_tiles || '6' }}
+          # Measured 40-45 PU per tile (7 bands, 06-08..07-12): 5 tiles x 30 nights ~ 6,500-6,800 PU,
+          # well under the 10,000 PU/month free CDSE quota.
+          BATCH_TILES: ${{ inputs.batch_tiles || '5' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: python -m pipeline.worker
 

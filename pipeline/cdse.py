@@ -11,10 +11,11 @@ import requests
 TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 PROCESS_URL = "https://sh.dataspace.copernicus.eu/api/v1/process"
 
-# Winter wheat heading to early ripening, before July stubble. Shorter windows also mean fewer
-# acquisitions per ORBIT request, and CDSE bills processing units per acquisition.
-SEASON_START = "05-05"
-SEASON_END = "06-20"
+# Ripening / early senescence, when the A3 known sites and the live Nigde benchmark show the strongest
+# persistent contrast; it ends before most July stubble. CDSE bills processing units per acquisition,
+# so the window length is also the quota lever.
+SEASON_START = "06-08"
+SEASON_END = "07-12"
 
 # 7 output bands: [R, G, B, NDVI, NDRE, NDMI, NDBI]
 # Per-pixel median over every clear acquisition in the season window. A single least-cloudy scene
