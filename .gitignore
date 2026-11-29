@@ -8,4 +8,5 @@ triage_logs/
 *.tif
 *.tiff
 *.png
+!journal/figures/*.png
 copernicus_sentinel_pazar_otomasyonu_mimarisi.md

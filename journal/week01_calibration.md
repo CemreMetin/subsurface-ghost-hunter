@@ -1,0 +1,54 @@
+# Week 1 Field Log — The "125m Stadium Trap" (Nov 26–29, 2026)
+
+> **TL;DR:** My bot scanned **24 tiles (~96 km²)** of the Kemerhisar–Bor plain in Niğde across 5 years of Sentinel-2 imagery for \$0. Result: **0 buried Roman villas**, **47 persistent paleochannels**, and **276 persistent subsurface moisture spots**. Here is what broke, what actually worked, and how I calibrated V2.
+
+---
+
+## 1. The Raw Numbers (First 3 Nights)
+
+| Metric | Value | Notes |
+| :--- | :---: | :--- |
+| Area swept | **24 tiles (~96 km²)** | `data/cursor.txt` moved `0 -> 24` |
+| Ghost Candidates (`.npz`) | **0** | Over-strict V1 geometry detector |
+| Paleochannels (`data/paleochannels.csv`) | **47** | Up to **93% 5-year persistence**, `NDMI Z = 2.99` |
+| Subsurface Springs (`data/subsurface_springs.csv`) | **276** | Dozens at **100% 5-year persistence** |
+| Cloud cost | **\$0.00** | GitHub Actions free tier + CDSE free tier |
+
+![Week 1 Real Niğde Byproducts Overview](figures/week01_byproducts_overview.png)
+
+---
+
+## 2. Two Real Bugs & One Naive Mistake
+
+### Bug #1 (Night 1): `units: "REFLECTANCE"` on `SCL` and `dataMask`
+On the very first GitHub Actions run, every single tile returned `too few clear seasons (0)` after 5 minutes of silent retries.
+* **Root cause:** In Sentinel Hub's Evalscript v3, setting `units: "REFLECTANCE"` for an input list that includes `SCL` (Scene Classification Layer) and `dataMask` triggers an `HTTP 400 Bad Request` because those two bands only exist as integer `DN` values.
+* **Fix:** Removing `units` lets Sentinel-2 L2A return reflectance automatically for optical/SWIR bands and `DN` for `SCL`/`dataMask`. Also added explicit 4xx error logging so the pipeline never fails silently again.
+
+### Naive Mistake #2 (Sunday #1): "The 125m Stadium Trap"
+After fixing CDSE, 3 full nights ran green and swept 96 km² of Niğde — yet `pending_candidates/` came back completely empty (**0 candidates**).
+
+Why? **Synthetic-test blindness.**
+1. In my synthetic unit test, I drew razor-sharp 1-pixel walls with zero jitter across all 5 years. Because they looked so crisp, I set `HoughLinesP(minLineLength=16, threshold=22)` and hard-zeroed every pixel with `temporal_persistence < 0.55`.
+2. **Reality check on 10m Sentinel-2 pixels:** On a `256×256` tile covering `2.0 × 2.0 km` (~7.8 m/pixel), `minLineLength=16` requires **125 meters of completely unbroken straight line**! A typical Anatolian Roman *villa rustica* is **30–80 meters** (4–10 pixels), not a football stadium.
+3. Worse, real Sentinel-2 images have **0.5–1.0 pixel registration jitter** between 2022 and 2026. Hard-thresholding `persistence >= 0.55` shattered real fuzzy crop marks into short broken fragments that `HoughLinesP` threw away.
+4. **Blind observability:** `worker.py` only printed `veto_stats` in `DRY_RUN` mode, so I couldn't even see which veto killed how many windows.
+
+![Week 1 V1 vs V2 Stadium Trap Explainer](figures/week01_stadium_trap_explainer.png)
+
+---
+
+## 3. Calibration V2 (Deployed Sunday #1)
+
+Instead of blindly lowering standards and drowning in modern fields, I kept the **anti-Google-Earth (`SURFACE_VISIBLE`)** and **modern concrete (`BUILT_UP`)** vetos strict, and fixed the actual physical mismatch:
+
+1. **Soft Persistence Weighting + Sub-Pixel Tolerance:** Replaced the hard binary cutoff with `|stacked_signal| * persistence^1.5` plus a light `sigma=0.8` Gaussian blur so 0.5–1.0 px inter-year jitter reinforces rather than shatters buried walls.
+2. **Realistic Roman Scale:** Lowered `minLineLength` from `16 px` (~125 m) to **`8 px` (~62 m)** and `threshold` from `22` to **`8`** (so an 8–12 px wall can actually gather enough Hough votes!), with `line_count >= 3` and `ghost_index >= 0.90`.
+3. **Permanent Veto Telemetry (`data/run_log.csv`):** Every nightly run now logs exact veto counts (`BUILT_UP`, `SURFACE_VISIBLE`, `EPHEMERAL`, `NO_GEOMETRY`, `LOW_GHOST`) so next Sunday we can plot the full V1 → V2 funnel.
+
+---
+
+## 4. Next Up (Week 2)
+* Run V2 on the next Niğde tiles (plus a calibration pass over Kemerhisar/Tyana).
+* Decrypt the top Week 1 paleochannels (`persistence >= 0.85`) locally to verify whether they are ancient dried riverbeds or modern irrigation canals.
+* Explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief — the open-data proxy for LiDAR in Central Anatolia) as an extra context panel.

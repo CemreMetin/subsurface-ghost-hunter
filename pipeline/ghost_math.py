@@ -84,7 +84,7 @@ def _count_roman_geometry(lines: Optional[np.ndarray]) -> Tuple[int, int, int]:
         x1, y1, x2, y2 = [float(v) for v in row]
         dx, dy = x2 - x1, y2 - y1
         length = math.hypot(dx, dy)
-        if length < 10.0:
+        if length < 7.0:
             continue
         angle = math.degrees(math.atan2(dy, dx)) % 180.0
         mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
@@ -253,9 +253,11 @@ def analyze_multiyear_tile(
     rgb_edges = cv2.Canny(rgb_gray, 45, 130)
     rgb_edges_dilated = cv2.dilate(rgb_edges, np.ones((9, 9), np.uint8), iterations=1) > 0
 
-    # Keep only persistent subsurface pixels (>= 55% of years)
-    persistent_signal = np.where(temporal_persistence >= 0.55, np.abs(stacked_combined), 0.0)
-    sig_u8 = np.clip(persistent_signal * 70.0, 0, 255).astype(np.uint8)
+    # Soft persistence weighting + mild smoothing to tolerate 0.5-1.0 px inter-year jitter
+    soft_weight = np.power(np.clip(temporal_persistence, 0.0, 1.0), 1.5)
+    persistent_signal = np.where(temporal_persistence >= 0.40, np.abs(stacked_combined) * soft_weight, 0.0)
+    persistent_smooth = cv2.GaussianBlur(persistent_signal.astype(np.float32), (0, 0), sigmaX=0.8, sigmaY=0.8)
+    sig_u8 = np.clip(persistent_smooth * 95.0, 0, 255).astype(np.uint8)
     invalid_border = cv2.dilate((~good_pixel).astype(np.uint8), np.ones((7, 7), np.uint8), iterations=1) > 0
 
     candidates: List[GhostCandidate] = []
@@ -267,16 +269,16 @@ def analyze_multiyear_tile(
                 continue
 
             win_sig = sig_u8[y : y + window_size, x : x + window_size]
-            edges = cv2.Canny(win_sig, 40, 120)
+            edges = cv2.Canny(win_sig, 25, 85)
             edges[invalid_border[y : y + window_size, x : x + window_size]] = 0
 
             lines = cv2.HoughLinesP(
                 edges,
                 rho=1,
                 theta=np.pi / 180,
-                threshold=22,
-                minLineLength=16,
-                maxLineGap=5,
+                threshold=8,
+                minLineLength=8,
+                maxLineGap=3,
             )
             line_count, ortho_pairs, parallel_pairs = _count_roman_geometry(lines)
 

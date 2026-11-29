@@ -18,6 +18,21 @@ PENDING_DIR = "pending_candidates"
 CURSOR_FILE = os.path.join(DATA_DIR, "cursor.txt")
 PALEO_CSV = os.path.join(DATA_DIR, "paleochannels.csv")
 SPRINGS_CSV = os.path.join(DATA_DIR, "subsurface_springs.csv")
+RUN_LOG_CSV = os.path.join(DATA_DIR, "run_log.csv")
+
+RUN_LOG_FIELDS = [
+    "run_date",
+    "tile_start",
+    "tile_end",
+    "candidates",
+    "paleochannels",
+    "springs",
+    "veto_built_up",
+    "veto_surface_visible",
+    "veto_ephemeral",
+    "veto_no_geometry",
+    "veto_low_ghost",
+]
 
 BYPRODUCT_FIELDS = [
     "hash_id",
@@ -163,12 +178,10 @@ def run_batch() -> None:
 
     all_candidates.sort(key=lambda c: -c.ghost_index)
     next_cursor = start_idx + len(batch)
+    print(f"Batch summary: candidates={len(all_candidates)}, byproducts={len(all_byproducts)}, vetos={total_vetos}")
 
     if dry_run:
-        print(
-            f"[DRY_RUN] Found {len(all_candidates)} candidates and {len(all_byproducts)} byproducts. "
-            f"Vetos={total_vetos}. Nothing written to disk."
-        )
+        print("[DRY_RUN] Nothing written to disk.")
         return
 
     out_npz = None
@@ -177,6 +190,25 @@ def run_batch() -> None:
         print(f"Saved: {out_npz} ({len(all_candidates)} ghost candidates)")
 
     paleo_n, spring_n = _save_byproducts(all_byproducts, coord_secret, ignore_salt)
+    append_csv_rows(
+        RUN_LOG_CSV,
+        RUN_LOG_FIELDS,
+        [
+            {
+                "run_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+                "tile_start": start_idx,
+                "tile_end": next_cursor - 1,
+                "candidates": len(all_candidates),
+                "paleochannels": paleo_n,
+                "springs": spring_n,
+                "veto_built_up": total_vetos.get("BUILT_UP", 0),
+                "veto_surface_visible": total_vetos.get("SURFACE_VISIBLE", 0),
+                "veto_ephemeral": total_vetos.get("EPHEMERAL", 0),
+                "veto_no_geometry": total_vetos.get("NO_GEOMETRY", 0),
+                "veto_low_ghost": total_vetos.get("LOW_GHOST_INDEX", 0),
+            }
+        ],
+    )
     save_cursor(CURSOR_FILE, next_cursor)
 
     summary = (

@@ -23,13 +23,13 @@ def run_archaeo_vetos(metrics: Dict[str, float]) -> Tuple[bool, str]:
     if rgb_visibility > 0.58:
         return False, f"SURFACE_VISIBLE (RGB={rgb_visibility:.2f})"
 
-    if persistence < 0.55:
+    if persistence < 0.50:
         return False, f"EPHEMERAL (Persistence={persistence:.2f})"
 
-    if line_count < 4 or (ortho_pairs == 0 and parallel_pairs == 0):
+    if line_count < 3 or (ortho_pairs == 0 and parallel_pairs == 0):
         return False, f"NO_GEOMETRY (lines={line_count}, ortho={ortho_pairs}, par={parallel_pairs})"
 
-    if ghost_index < 1.15:
+    if ghost_index < 0.90:
         return False, f"LOW_GHOST_INDEX ({ghost_index:.2f})"
 
     return True, "PASSED"
