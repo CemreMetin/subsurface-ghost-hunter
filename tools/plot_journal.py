@@ -205,7 +205,132 @@ def plot_stadium_trap_explainer():
     print(f"Saved {out}")
 
 
+def plot_v2_vs_v4_telemetry():
+    log_path = Path("data/run_log.csv")
+    if not log_path.exists():
+        return
+    df = pd.read_csv(log_path)
+    if len(df) < 2:
+        return
+
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 4.8), facecolor=BG)
+    fig.suptitle(
+        "Live Niğde Telemetry: V2 (Before Audit) vs. V4 (After Audit)",
+        color=TEXT,
+        fontsize=12.5,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    labels = [f"Run #{i + 1}\n(tiles {int(r.tile_start)}-{int(r.tile_end)})" for i, r in df.iterrows()]
+    x = np.arange(len(df))
+
+    # Panel 1: Ghost candidates yielded
+    ax = axes[0]
+    _style_ax(ax)
+    bars = ax.bar(x, df["candidates"], width=0.45, color=[CORAL if c == 0 else GREEN for c in df["candidates"]])
+    for b, val in zip(bars, df["candidates"]):
+        ax.text(b.get_x() + b.get_width() / 2, val + 0.15, str(int(val)), ha="center", color=TEXT, fontsize=11, fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, color=TEXT, fontsize=9)
+    ax.set_ylim(0, max(5, int(df["candidates"].max()) + 1.5))
+    ax.set_ylabel("Ghost Candidates Saved (.npz)", color=MUTED, fontsize=9)
+    ax.set_title("Subsurface Ghost Yield per 8-Tile Batch", color=TEXT, fontsize=10, pad=8)
+
+    # Panel 2: Veto funnel breakdown
+    ax = axes[1]
+    _style_ax(ax)
+    width = 0.18
+    veto_cols = [
+        ("veto_surface_visible", "Surface Visible", AMBER),
+        ("veto_built_up", "Built-Up", CORAL),
+        ("veto_ephemeral", "Ephemeral", CYAN),
+        ("veto_no_geometry", "No Geometry", "#a78bfa"),
+    ]
+    for idx, (col, lbl, color) in enumerate(veto_cols):
+        offset = (idx - 1.5) * width
+        ax.bar(x + offset, df[col], width=width, color=color, alpha=0.88, label=lbl)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, color=TEXT, fontsize=9)
+    ax.set_ylabel("Windows Vetoed", color=MUTED, fontsize=9)
+    ax.set_title("Analytical Veto Breakdown (Live Runs)", color=TEXT, fontsize=10, pad=8)
+    ax.legend(facecolor=PANEL, edgecolor="#2a3242", labelcolor=TEXT, fontsize=8.5)
+
+    plt.tight_layout(rect=[0, 0.02, 1, 0.90])
+    out = OUT_DIR / "week01_v2_vs_v4_telemetry.png"
+    fig.savefig(out, dpi=180, facecolor=BG)
+    plt.close(fig)
+    print(f"Saved {out}")
+
+
+def plot_latest_candidates_showcase():
+    import glob
+
+    files = sorted(glob.glob("pending_candidates/ghost_batch_*.npz"))
+    if not files:
+        return
+    latest = files[-1]
+    data = np.load(latest, allow_pickle=True)
+    scalars = data["scalars"]
+    order = np.argsort(-scalars[:, 0])[:4]
+    n = len(order)
+    if n == 0:
+        return
+
+    fig, axes = plt.subplots(n, 4, figsize=(14, 3.3 * n + 0.9), facecolor=BG)
+    if n == 1:
+        axes = np.expand_dims(axes, axis=0)
+
+    fig.suptitle(
+        f"First Real Niğde Subsurface Ghost Candidates (V4 · {os.path.basename(latest)} · Coordinates Redacted)",
+        color=TEXT,
+        fontsize=12.5,
+        fontweight="bold",
+        y=0.99,
+    )
+
+    col_titles = [
+        "1. True Color RGB (Google Earth)",
+        "2. 5-Year Crop-Mark (NDVI+RedEdge)",
+        "3. 5-Year SWIR Moisture (NDMI)",
+        "4. 5-Year Persistence + Geometry",
+    ]
+
+    for row_i, r in enumerate(order):
+        hid = str(data["hash_ids"][r])
+        ghost_idx, pers, rgb_vis, ndbi, n_lines, n_ortho, n_par, tile_i = scalars[r]
+
+        axes[row_i, 0].imshow(data["rgb_patches"][r])
+        axes[row_i, 1].imshow(data["cropmark_patches"][r], cmap="RdYlGn", vmin=-2.5, vmax=2.5)
+        axes[row_i, 2].imshow(data["ndmi_patches"][r], cmap="BrBG", vmin=-2.5, vmax=2.5)
+        axes[row_i, 3].imshow(data["persistence_patches"][r], cmap="inferno", vmin=0.0, vmax=1.0)
+        ys, xs = np.where(data["edge_overlays"][r] > 0)
+        if len(xs) > 0:
+            axes[row_i, 3].scatter(xs, ys, s=2.0, c=CYAN, alpha=0.9, linewidths=0)
+
+        row_label = (
+            f"#{row_i + 1} ID:{hid[:8]} | Tile #{int(tile_i)}\n"
+            f"Ghost:{ghost_idx:.2f} | Pers:{pers * 100:.0f}%\n"
+            f"RGB:{rgb_vis * 100:.0f}% | Ortho:{int(n_ortho)} Par:{int(n_par)}"
+        )
+        axes[row_i, 0].set_ylabel(row_label, color=CYAN, fontsize=8.5, family="monospace", rotation=0, labelpad=95, va="center")
+
+        for col_i in range(4):
+            if row_i == 0:
+                axes[row_i, col_i].set_title(col_titles[col_i], color=TEXT, fontsize=9.5, pad=6)
+            axes[row_i, col_i].set_xticks([])
+            axes[row_i, col_i].set_yticks([])
+
+    plt.tight_layout(rect=[0.12, 0.01, 1, 0.96])
+    out = OUT_DIR / "week01_v4_candidates_grid.png"
+    fig.savefig(out, dpi=180, facecolor=BG)
+    plt.close(fig)
+    print(f"Saved {out}")
+
+
 if __name__ == "__main__":
     os.makedirs(OUT_DIR, exist_ok=True)
     plot_week01_byproducts()
     plot_stadium_trap_explainer()
+    plot_v2_vs_v4_telemetry()
+    plot_latest_candidates_showcase()

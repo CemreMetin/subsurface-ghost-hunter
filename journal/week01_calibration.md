@@ -72,7 +72,26 @@ V4 is verified on **11 synthetic unit tests** (including a 30°-rotated buried v
 
 ---
 
-## 5. Next Up (Week 2)
-* Run V4 live on Niğde tiles and compare `run_log.csv` veto ratios against V2 (`67/70` `SURFACE_VISIBLE`).
-* Decrypt the top Week 1 paleochannels (`persistence >= 0.85`) locally to verify whether they are ancient dried riverbeds or modern irrigation canals/tree lines.
-* Build a fixed positive-control calibration set (known Tyana/Kemerhisar sites vs. known modern parcel tiles) and explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).
+## 5. After V4 — First Live Sweep (`tiles 32..39` → 4 Real Candidates!)
+
+Running V4 live on the next 8 Niğde tiles (`tiles 32..39`) immediately produced our **first 4 real subsurface ghost candidates** (`pending_candidates/ghost_batch_20261129_0849.npz`, 346 KB) alongside 14 paleochannels and 11 subsurface springs:
+
+| Run | Version | Tiles | Candidates | Surface Visible | Built-Up | Ephemeral | No Geometry |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Run #1 | V2 | `24–31` | **0** | 67 | 3 | 0 | 0 |
+| Run #2 | **V4** | `32–39` | **4** | 98 | 9 | 8 | 1 |
+
+![Live Niğde Telemetry V2 vs V4](figures/week01_v2_vs_v4_telemetry.png)
+
+![First 4 Real Niğde Ghost Candidates (V4, Coordinates Redacted)](figures/week01_v4_candidates_grid.png)
+
+Even a 10-second visual glance at the 4 anonymized cards shows the system working as intended:
+* **Candidate #1 (`87b0fb89`):** A major modern road/canal whose tan-on-tan shoulder slipped under the RGB threshold (`32%`) — instant `[Down]` reject in Sunday triage (and a clear signal that adding OSM road masking in Week 2 will eliminate these automatically).
+* **Candidates #2–#4 (`7fbae51d`, `22e891e4`, `acb54540`):** Faint dry-steppe and field-edge persistent anomalies invisible at a glance in RGB — queued for `[g]` Google Maps cross-check in `triage.py`.
+
+---
+
+## 6. Next Up (Week 2)
+* Triage the first 4 V4 candidates locally (`python triage.py`) and log verified/rejected outcomes.
+* Add OSM road/canal masking (to auto-reject tan-on-tan highways like Candidate #1) and a fixed positive-control calibration set over known Tyana/Kemerhisar sites.
+* Explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).
