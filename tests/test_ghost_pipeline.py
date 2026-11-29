@@ -1,10 +1,13 @@
 import unittest
+from unittest import mock
 
+import cv2
 import numpy as np
 from rasterio.transform import from_bounds
 
 from core.crypto import coord_hash, decrypt_coords, encrypt_coords
-from pipeline.ghost_math import analyze_multiyear_tile
+from pipeline.cdse import CdseApiError, fetch_yearly_composite
+from pipeline.ghost_math import _count_roman_geometry, analyze_multiyear_tile
 from pipeline.grid import generate_grid_tiles, parse_bbox
 
 
@@ -71,6 +74,17 @@ def _make_5year_stack(
     return [2022, 2023, 2024, 2025, 2026], stack, transform
 
 
+def _add_parcel_grid(stack: np.ndarray, seed: int = 3) -> None:
+    """Modern 4x4 field grid: neighbouring crops differ in NDVI/NDRE every year, RGB stays identical."""
+    offsets = np.random.default_rng(seed).choice([-0.06, 0.0, 0.06], size=(4, 4))
+    for y in range(stack.shape[0]):
+        for r in range(4):
+            for c in range(4):
+                block = (slice(r * 64, (r + 1) * 64), slice(c * 64, (c + 1) * 64))
+                stack[y, 3][block] += offsets[r, c]
+                stack[y, 4][block] += 0.8 * offsets[r, c]
+
+
 class TestGhostPipeline(unittest.TestCase):
     def test_encrypted_coords_roundtrip_and_tamper(self) -> None:
         secret = "nigde-secret-key-2026"
@@ -126,6 +140,44 @@ class TestGhostPipeline(unittest.TestCase):
         kinds = {bp.kind for bp in bps}
         self.assertIn("paleochannel", kinds)
         self.assertIn("subsurface_spring", kinds)
+
+    def test_broken_single_line_is_not_a_parallel_pair(self) -> None:
+        collinear = np.array([[[10, 50, 40, 50]], [[44, 50, 80, 50]]], dtype=np.int32)
+        _, _, parallel = _count_roman_geometry(collinear)
+        self.assertEqual(parallel, 0)
+
+        side_by_side = np.array([[[10, 50, 40, 50]], [[10, 60, 40, 60]]], dtype=np.int32)
+        _, _, parallel = _count_roman_geometry(side_by_side)
+        self.assertEqual(parallel, 1)
+
+    def test_rgb_invisible_parcel_edges_rejected(self) -> None:
+        years, stack, tf = _make_5year_stack()
+        _add_parcel_grid(stack)
+        cands, _, vetos = analyze_multiyear_tile(5, years, stack, tf)
+        self.assertEqual(len(cands), 0)
+        self.assertGreater(vetos.get("CADASTRE_ALIGNED", 0), 0)
+
+    def test_rotated_villa_survives_inside_parcel_grid(self) -> None:
+        years, stack, tf = _make_5year_stack()
+        _add_parcel_grid(stack)
+        walls = np.zeros((256, 256), np.uint8)
+        cv2.polylines(walls, [cv2.boxPoints(((150, 110), (60, 60), 30)).astype(np.int32)], True, 1, 3)
+        for y in range(5):
+            stack[y, 3][walls > 0] -= 0.18
+            stack[y, 4][walls > 0] -= 0.16
+        cands, _, _ = analyze_multiyear_tile(6, years, stack, tf)
+        self.assertGreaterEqual(len(cands), 1)
+
+    def test_cdse_refreshes_token_on_401_and_stops_on_403(self) -> None:
+        auth = mock.Mock(token="old")
+        auth.refresh.side_effect = lambda: setattr(auth, "token", "new")
+        expired, quota = mock.Mock(ok=False, status_code=401), mock.Mock(ok=False, status_code=403)
+        with mock.patch("pipeline.cdse.requests.post", side_effect=[expired, quota]) as post:
+            with self.assertRaises(CdseApiError) as ctx:
+                fetch_yearly_composite(auth, (34.5, 37.8, 34.52, 37.82), 2024)
+        auth.refresh.assert_called_once()
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer new")
+        self.assertIn("403", str(ctx.exception))
 
 
 if __name__ == "__main__":

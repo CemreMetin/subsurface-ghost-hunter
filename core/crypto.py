@@ -5,9 +5,19 @@ import secrets
 import struct
 from typing import Tuple
 
+# Coordinates live in a small, publicly named region, so a short salt or key is brute-forceable.
+MIN_SECRET_LEN = 16
+
+
+def require_secret(value: str, name: str) -> str:
+    if len(value or "") < MIN_SECRET_LEN:
+        raise ValueError(f"{name} must be at least {MIN_SECRET_LEN} characters.")
+    return value
+
 
 def coord_hash(lat: float, lon: float, salt: str) -> str:
     """Turn a coordinate pair into a one-way salted SHA-256 ID."""
+    require_secret(salt, "Coordinate hash salt")
     key = f"{round(lat, 4):.4f},{round(lon, 4):.4f}:{salt}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
@@ -34,8 +44,7 @@ def encrypt_coords(lat: float, lon: float, secret: str) -> str:
     Encrypt (lat, lon) with zero extra dependencies using Encrypt-then-MAC (HMAC-SHA256).
     Safe to commit inside a public repo without leaking site locations.
     """
-    if not secret:
-        raise ValueError("COORD_SECRET cannot be empty.")
+    require_secret(secret, "COORD_SECRET")
     enc_key, mac_key = _derive_keys(secret)
     nonce = secrets.token_bytes(12)
     plaintext = struct.pack(">dd", float(lat), float(lon))

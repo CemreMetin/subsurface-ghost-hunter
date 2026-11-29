@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 import rasterio
+import rasterio.errors
 import requests
 
 TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
@@ -39,18 +40,38 @@ function evaluatePixel(s) {
 """
 
 
+class CdseApiError(RuntimeError):
+    """CDSE refused or failed a request; the batch must stop without advancing the cursor."""
+
+
 def get_cdse_token(client_id: str, client_secret: str) -> str:
-    resp = requests.post(
-        TOKEN_URL,
-        data={
-            "grant_type": "client_credentials",
-            "client_id": client_id,
-            "client_secret": client_secret,
-        },
-        timeout=25,
-    )
-    resp.raise_for_status()
+    try:
+        resp = requests.post(
+            TOKEN_URL,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+            timeout=25,
+        )
+    except requests.RequestException as err:
+        raise CdseApiError(f"token request failed ({err.__class__.__name__})") from None
+    if not resp.ok:
+        raise CdseApiError(f"token request failed (HTTP {resp.status_code})")
     return resp.json()["access_token"]
+
+
+class CdseAuth:
+    """Holds the OAuth token and refreshes it when CDSE answers 401 (tokens expire after ~10 min)."""
+
+    def __init__(self, client_id: str, client_secret: str):
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self.token = get_cdse_token(client_id, client_secret)
+
+    def refresh(self) -> None:
+        self.token = get_cdse_token(self._client_id, self._client_secret)
 
 
 def target_years(num_years: int = 5, reference_year: Optional[int] = None) -> List[int]:
@@ -64,7 +85,7 @@ def target_years(num_years: int = 5, reference_year: Optional[int] = None) -> Li
 
 
 def fetch_yearly_composite(
-    token: str,
+    auth: CdseAuth,
     bbox: Tuple[float, float, float, float],
     year: int,
     width: int = 256,
@@ -72,10 +93,14 @@ def fetch_yearly_composite(
     season_start: str = "05-10",
     season_end: str = "07-10",
     max_cloud_cover: float = 20.0,
-) -> Optional[Tuple[np.ndarray, rasterio.Affine]]:
+) -> Tuple[np.ndarray, rasterio.Affine]:
     """
     Pull the least-cloudy Sentinel-2 L2A composite for one dry-transition season (May-July)
     directly into RAM via the CDSE Process API.
+
+    Raises CdseApiError on any non-recoverable API failure. Cloudy seasons are not errors:
+    they come back as a valid image with masked pixels.
+    Error messages never include the response body, which can echo the tile geometry.
     """
     payload = {
         "input": {
@@ -94,6 +119,9 @@ def fetch_yearly_composite(
                         "maxCloudCoverage": max_cloud_cover,
                         "mosaickingOrder": "leastCC",
                     },
+                    # Default NEAREST turns 20 m bands into blocky pixels whose staircase edges
+                    # look like fake right angles to Canny/Hough.
+                    "processing": {"upsampling": "BICUBIC"},
                 }
             ],
         },
@@ -105,39 +133,48 @@ def fetch_yearly_composite(
         "evalscript": EVALSCRIPT_7BAND,
     }
 
+    refreshed = False
+    last_error = "unknown error"
     for attempt in range(1, 4):
         try:
             resp = requests.post(
                 PROCESS_URL,
-                headers={"Authorization": f"Bearer {token}"},
+                headers={"Authorization": f"Bearer {auth.token}"},
                 json=payload,
                 timeout=60,
             )
-            if resp.status_code == 429:
-                time.sleep(4 * attempt)
-                continue
-            if not resp.ok:
-                err_snippet = (resp.text or "")[:220].replace("\n", " ")
-                if 400 <= resp.status_code < 500:
-                    print(f"CDSE API {resp.status_code} ({year}): {err_snippet}")
-                    return None
-                if attempt < 3:
-                    time.sleep(2 * attempt)
-                    continue
-                print(f"CDSE API {resp.status_code} ({year}): {err_snippet}")
-                return None
-
-            with rasterio.open(io.BytesIO(resp.content)) as src:
-                arr = src.read().astype(np.float32)
-                return arr, src.transform
-        except requests.RequestException:
+        except requests.RequestException as err:
+            last_error = f"network error ({err.__class__.__name__})"
             if attempt < 3:
                 time.sleep(2 * attempt)
-    return None
+            continue
+
+        if resp.ok:
+            try:
+                with rasterio.open(io.BytesIO(resp.content)) as src:
+                    return src.read().astype(np.float32), src.transform
+            except rasterio.errors.RasterioError as err:
+                raise CdseApiError(f"unreadable GeoTIFF for {year} ({err.__class__.__name__})") from None
+
+        status = resp.status_code
+        if status == 401 and not refreshed:
+            auth.refresh()
+            refreshed = True
+            continue
+        if status == 403:
+            raise CdseApiError(f"HTTP 403 for {year} (access denied or processing quota exhausted)")
+        if status == 429 or status >= 500:
+            last_error = f"HTTP {status}"
+            if attempt < 3:
+                time.sleep((4 if status == 429 else 2) * attempt)
+            continue
+        raise CdseApiError(f"HTTP {status} for {year}")
+
+    raise CdseApiError(f"{last_error} for {year} after retries")
 
 
 def fetch_multiyear_stack(
-    token: str,
+    auth: CdseAuth,
     bbox: Tuple[float, float, float, float],
     years: List[int],
     size: int = 256,
@@ -148,10 +185,7 @@ def fetch_multiyear_stack(
     transform: Optional[rasterio.Affine] = None
 
     for y in years:
-        result = fetch_yearly_composite(token, bbox, y, width=size, height=size)
-        if result is None:
-            continue
-        arr, tf = result
+        arr, tf = fetch_yearly_composite(auth, bbox, y, width=size, height=size)
         valid_ratio = float(np.mean((arr[3] > -1.0) & np.isfinite(arr[3])))
         if valid_ratio < 0.40:
             continue

@@ -48,7 +48,31 @@ Instead of blindly lowering standards and drowning in modern fields, I kept the 
 
 ---
 
-## 4. Next Up (Week 2)
-* Run V2 on the next Niğde tiles (plus a calibration pass over Kemerhisar/Tyana).
-* Decrypt the top Week 1 paleochannels (`persistence >= 0.85`) locally to verify whether they are ancient dried riverbeds or modern irrigation canals.
-* Explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief — the open-data proxy for LiDAR in Central Anatolia) as an extra context panel.
+## 4. V2 Live Run Telemetry & The V3 → V4 Deep Audit
+
+Right after deploying V2, a live 8-tile run (`tiles 24..31`) wrote our very first telemetry row to `data/run_log.csv`:
+
+```csv
+run_date,tile_start,tile_end,candidates,paleochannels,springs,veto_built_up,veto_surface_visible,veto_ephemeral,veto_no_geometry,veto_low_ghost
+2026-11-29,24,31,0,14,31,3,67,0,0,0
+```
+
+That single line was worth its weight in gold:
+* **`veto_no_geometry = 0`** — V2 completely cured the 125m Stadium Trap!
+* **`veto_surface_visible = 67` out of 70 windows** — Our `9×9` RGB edge dilation (70 meters wide!) was blanketing the entire Niğde plain whenever fine soil texture triggered Canny edges.
+
+Before running V3, I ran an independent read-only technical audit across the entire codebase, which uncovered **four deeper traps** that went straight into **Calibration V4**:
+
+1. **20m NEAREST Resampling Artifacts:** `B05`, `B8A`, and `B11` are natively 20m bands. CDSE Process API defaults to `NEAREST` upsampling, creating blocky 20m UTM-aligned staircases that faked `90°` right angles! **Fix:** Switched Process API to `BICUBIC` upsampling and restricted Canny/Hough line detection strictly to native 10m `NDVI` (`B08/B04`), using 20m `NDRE`/`NDMI` only as a `0.8×–1.2×` supporting score multiplier.
+2. **Collinear "Fake Parallel" Lines:** Measuring Euclidean distance between segment midpoints counted broken pieces of the *same* straight line as a parallel pair. **Fix:** Required a true perpendicular offset `>= 3 px` along the line normal.
+3. **Modern Cadastral Grid Suppression (`CADASTRE_ALIGNED`):** Modern land-consolidation (*toplulaştırma*) parcels align along 1–2 dominant axes per tile. **Fix:** Estimated the tile's dominant cadastral axis + its perpendicular axis, suppressed lines aligned within adaptive tolerance `max(5°, atan(2/L))` plus a `±4 px` (~31 m) corner corridor, and vetoed windows where `>70%` of line length hugs the modern cadastre.
+4. **Hardening & Security:** Fixed an empty-string `IGNORE_SALT` fallback trap (enforcing `>= 16` char secrets before calling CDSE), added `401` token auto-refresh and `403` fail-fast cursor protection, closed a 32 px unscanned strip on tile edges, and added GitHub Actions `concurrency` locking.
+
+V4 is verified on **11 synthetic unit tests** (including a 30°-rotated buried villa inside a dense invisible parcel grid) and is now ready for its first live Niğde sweep.
+
+---
+
+## 5. Next Up (Week 2)
+* Run V4 live on Niğde tiles and compare `run_log.csv` veto ratios against V2 (`67/70` `SURFACE_VISIBLE`).
+* Decrypt the top Week 1 paleochannels (`persistence >= 0.85`) locally to verify whether they are ancient dried riverbeds or modern irrigation canals/tree lines.
+* Build a fixed positive-control calibration set (known Tyana/Kemerhisar sites vs. known modern parcel tiles) and explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).

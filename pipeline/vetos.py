@@ -7,10 +7,13 @@ def run_archaeo_vetos(metrics: Dict[str, float]) -> Tuple[bool, str]:
     1. Modern concrete/asphalt built-up areas (NDBI)
     2. Surface features already obvious on Google Earth (RGB visibility)
     3. One-off tractor tracks or single-year irrigation (temporal persistence)
-    4. Random noise without right-angle or parallel structure
+    4. Modern parcel edges on the tile's dominant cadastral orientation
+    5. Random noise: requires a closed right-angle structure (>= 2 right angles plus a
+       side-by-side parallel pair), which a handful of random lines rarely produce
     """
     mean_ndbi = float(metrics.get("mean_ndbi", 0.0))
     rgb_visibility = float(metrics.get("rgb_visibility", 1.0))
+    cadastre_ratio = float(metrics.get("cadastre_ratio", 0.0))
     persistence = float(metrics.get("temporal_persistence", 0.0))
     line_count = int(metrics.get("line_count", 0))
     ortho_pairs = int(metrics.get("ortho_pairs", 0))
@@ -23,10 +26,13 @@ def run_archaeo_vetos(metrics: Dict[str, float]) -> Tuple[bool, str]:
     if rgb_visibility > 0.40:
         return False, f"SURFACE_VISIBLE (RGB={rgb_visibility:.2f})"
 
+    if cadastre_ratio > 0.70:
+        return False, f"CADASTRE_ALIGNED (ratio={cadastre_ratio:.2f})"
+
     if persistence < 0.50:
         return False, f"EPHEMERAL (Persistence={persistence:.2f})"
 
-    if line_count < 3 or (ortho_pairs == 0 and parallel_pairs == 0):
+    if line_count < 4 or ortho_pairs < 2 or parallel_pairs < 1:
         return False, f"NO_GEOMETRY (lines={line_count}, ortho={ortho_pairs}, par={parallel_pairs})"
 
     if ghost_index < 0.90:

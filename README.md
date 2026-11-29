@@ -51,9 +51,16 @@ flowchart TD
     H --> I[Sunday Local Triage UI<br/>Right: Verify · Down: Reject · Up: Flag · g: Maps]
 ```
 
-- **Stage 1 — Nightly Cloud Sweep (`pipeline/worker.py`):** Every night at `03:30 UTC`, GitHub Actions reads `data/cursor.txt`, pulls the next 8 tiles (5 years × 7 bands: `R, G, B, NDVI, NDRE, NDMI, NDBI`), removes whole-field crop bias via Gaussian high-pass detrending, and stacks the 5-year temporal persistence map.
-- **Stage 2 — Analytical Vetos (`pipeline/vetos.py`):** Automatically kills modern concrete/asphalt (`NDBI > 0.08`), structures already obvious on Google Earth (`SURFACE_VISIBLE`), one-year tractor/irrigation tracks (`EPHEMERAL`), and random noise without right-angle or parallel geometry.
+- **Stage 1 — Nightly Cloud Sweep (`pipeline/worker.py`):** Every night at `03:30 UTC`, GitHub Actions reads `data/cursor.txt`, pulls the next 8 tiles (5 years × 7 bands with `BICUBIC` upsampling: `R, G, B, NDVI, NDRE, NDMI, NDBI`), removes whole-field crop bias via Gaussian high-pass detrending, and runs geometric detection strictly on native 10m `NDVI` (with 20m `NDRE`/`NDMI` as supporting spectral confirmation).
+- **Stage 2 — Analytical Vetos (`pipeline/vetos.py`):** Automatically kills modern concrete/asphalt (`NDBI > 0.08`), structures already obvious on Google Earth (`SURFACE_VISIBLE`), modern land-consolidation field grids (`CADASTRE_ALIGNED`), one-year tractor/irrigation tracks (`EPHEMERAL`), and weak/random geometry (`NO_GEOMETRY`).
 - **Stage 3 — Sunday Keyboard Review (`triage.py`):** A dark-mode 4-panel viewer (`True Color RGB | 5-Year Crop-Mark | 5-Year SWIR Moisture | Persistence + Detected Geometry`) plus a year-by-year persistence bar chart (`2022–2026`). Hit `Right` to verify, `Down` to reject, `Up` to flag, `g` to pop open Google Maps Satellite directly in your browser, and `Left` to undo.
+
+---
+
+## Field Journal (Real Bugs & Calibration)
+
+I document every Sunday's real results — including failures, naive assumptions, and calibration fixes — under [`journal/`](journal/week01_calibration.md):
+- **[Week 1 — The "125m Stadium Trap" & V1 → V4 Calibration](journal/week01_calibration.md):** First 96 km² Niğde sweep, why V1 found 0 villas, how `run_log.csv` exposed a 70m RGB dilation blanket (`67/70` windows vetoed), and the V4 overhaul (10m-only NDVI geometry, `BICUBIC` upsampling, and cadastral grid suppression).
 
 ---
 
@@ -67,8 +74,8 @@ In your repo under **Settings → Secrets and variables → Actions**, add:
 | `CDSE_CLIENT_ID` | Yes | Free OAuth Client ID from [dataspace.copernicus.eu](https://dataspace.copernicus.eu) → User Settings → OAuth Clients |
 | `CDSE_CLIENT_SECRET` | Yes | CDSE OAuth Client Secret |
 | `TARGET_BBOX` | Yes | Search area as `min_lon,min_lat,max_lon,max_lat` (e.g. a 20×20 km valley) |
-| `COORD_SECRET` | Yes | Strong secret key used to encrypt/decrypt coordinates in `.npz` and `.csv` files |
-| `IGNORE_SALT` | Optional | Salt for anonymous hash IDs (defaults to `COORD_SECRET`) |
+| `COORD_SECRET` | Yes | Strong secret key (min. 16 characters) used to encrypt/decrypt coordinates in `.npz` and `.csv` files |
+| `IGNORE_SALT` | Optional | Salt for anonymous hash IDs (min. 16 characters; defaults to `COORD_SECRET`) |
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram bot token for nightly summaries (silently skipped if unset) |
 | `TELEGRAM_CHAT_ID` | Optional | Telegram chat ID |
 
@@ -100,7 +107,7 @@ python triage.py
 ```bash
 PYTHONPATH=. python -m unittest -v tests/test_ghost_pipeline.py
 ```
-The test suite verifies the full pipeline against 4 synthetic 5-year scenarios: a buried rectangular Roman foundation (detected), a modern road visible in RGB (vetoed), a single-year tractor track (erased by 5-year stacking), and modern concrete (vetoed), plus paleochannel/spring extraction and coordinate encryption.
+The 11-test suite verifies the full pipeline against synthetic 5-year scenarios: a buried rectangular Roman foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid (vetoed), a modern road visible in RGB (vetoed), a single-year tractor track (erased), collinear broken lines (not counted as parallel), modern concrete (vetoed), CDSE 401 refresh / 403 fail-fast, plus paleochannel/spring extraction and coordinate encryption.
 
 ---
 

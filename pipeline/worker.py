@@ -6,10 +6,10 @@ from typing import List
 
 import numpy as np
 
-from core.crypto import coord_hash, encrypt_coords
+from core.crypto import coord_hash, encrypt_coords, require_secret
 from core.notifier import send_telegram_summary
 from core.state import append_csv_rows, load_cursor, save_cursor
-from pipeline.cdse import fetch_multiyear_stack, get_cdse_token, target_years
+from pipeline.cdse import CdseApiError, CdseAuth, fetch_multiyear_stack, target_years
 from pipeline.ghost_math import ByproductDetection, GhostCandidate, analyze_multiyear_tile
 from pipeline.grid import generate_grid_tiles, parse_bbox
 
@@ -126,8 +126,11 @@ def run_batch() -> None:
     bbox = parse_bbox(os.environ["TARGET_BBOX"])
     client_id = os.environ["CDSE_CLIENT_ID"]
     client_secret = os.environ["CDSE_CLIENT_SECRET"]
-    coord_secret = os.environ["COORD_SECRET"]
-    ignore_salt = os.environ.get("IGNORE_SALT", coord_secret)
+    coord_secret = require_secret(os.environ.get("COORD_SECRET", "").strip(), "COORD_SECRET")
+    # GitHub Actions passes an unset secret as "", so a plain .get() default never kicks in.
+    ignore_salt = require_secret(
+        os.environ.get("IGNORE_SALT", "").strip() or coord_secret, "IGNORE_SALT"
+    )
 
     tile_km = float(os.environ.get("TILE_KM", "2.0"))
     batch_tiles = int(os.environ.get("BATCH_TILES", "8"))
@@ -149,39 +152,54 @@ def run_batch() -> None:
         f"(total={total_tiles}), years={years}"
     )
 
-    token = get_cdse_token(client_id, client_secret)
+    auth = CdseAuth(client_id, client_secret)
     all_candidates: List[GhostCandidate] = []
     all_byproducts: List[ByproductDetection] = []
     total_vetos: dict[str, int] = {}
+    next_cursor = start_idx
+    batch_error = None
 
     for tile in batch:
         try:
-            got_years, stack, transform = fetch_multiyear_stack(token, tile.bbox, years, size=256)
+            got_years, stack, transform = fetch_multiyear_stack(auth, tile.bbox, years, size=256)
             if transform is None or len(got_years) < 3:
                 print(f"Tile #{tile.index}: too few clear seasons ({len(got_years)}), skipping.")
-                continue
-
-            cands, bps, vetos = analyze_multiyear_tile(tile.index, got_years, stack, transform)
-            all_candidates.extend(cands)
-            all_byproducts.extend(bps)
-            for k, v in vetos.items():
-                total_vetos[k] = total_vetos.get(k, 0) + v
-
-            print(
-                f"Tile #{tile.index}: stacked {len(got_years)} seasons -> "
-                f"{len(cands)} ghost candidates, {len(bps)} byproducts."
-            )
+            else:
+                cands, bps, vetos = analyze_multiyear_tile(tile.index, got_years, stack, transform)
+                all_candidates.extend(cands)
+                all_byproducts.extend(bps)
+                for k, v in vetos.items():
+                    total_vetos[k] = total_vetos.get(k, 0) + v
+                print(
+                    f"Tile #{tile.index}: stacked {len(got_years)} seasons -> "
+                    f"{len(cands)} ghost candidates, {len(bps)} byproducts."
+                )
+            next_cursor = tile.index + 1
+        except CdseApiError as err:
+            batch_error = f"CDSE API failure on tile #{tile.index}: {err}"
+            break
         except Exception as err:
-            print(f"Tile #{tile.index} error: {err.__class__.__name__}: {err}")
+            # Message text is not logged: public Actions logs must never carry derived geometry.
+            batch_error = f"Analysis failure on tile #{tile.index}: {err.__class__.__name__}"
+            break
         finally:
             gc.collect()
 
+    if batch_error:
+        print(f"{batch_error}. Stopping batch; cursor stays at tile #{next_cursor}.")
+
     all_candidates.sort(key=lambda c: -c.ghost_index)
-    next_cursor = start_idx + len(batch)
     print(f"Batch summary: candidates={len(all_candidates)}, byproducts={len(all_byproducts)}, vetos={total_vetos}")
 
     if dry_run:
         print("[DRY_RUN] Nothing written to disk.")
+        if batch_error:
+            sys.exit(2)
+        return
+
+    if next_cursor == start_idx:
+        if batch_error:
+            sys.exit(2)
         return
 
     out_npz = None
@@ -219,12 +237,19 @@ def run_batch() -> None:
     )
     if out_npz:
         summary += "\nSunday review ready: `git pull && python triage.py`"
+    if batch_error:
+        summary += "\n⚠️ Batch stopped early on a CDSE/analysis error; see the Actions log."
     send_telegram_summary(summary)
+    if batch_error:
+        sys.exit(2)
 
 
 if __name__ == "__main__":
     try:
         run_batch()
-    except Exception as exc:
+    except (CdseApiError, ValueError, KeyError) as exc:
         print(f"ERROR: {exc.__class__.__name__}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as exc:
+        print(f"ERROR: {exc.__class__.__name__}", file=sys.stderr)
         sys.exit(1)

@@ -20,6 +20,11 @@ on:
 permissions:
   contents: write
 
+# A manual dispatch overlapping the nightly run would scan the same tiles and race on cursor.txt.
+concurrency:
+  group: nightly-ghost-hunt
+  cancel-in-progress: false
+
 jobs:
   ghost-hunt:
     runs-on: ubuntu-latest
@@ -55,7 +60,9 @@ jobs:
         run: python -m pipeline.worker
 
       - name: Commit encrypted candidates and cursor
-        if: ${{ !inputs.dry_run }}
+        # Also runs when the worker stopped early on an API error, so tiles finished before the
+        # failure (and their cursor position) are still committed.
+        if: ${{ !cancelled() && !inputs.dry_run }}
         run: |
           git config user.name "Subsurface Ghost Bot"
           git config user.email "bot@users.noreply.github.com"
