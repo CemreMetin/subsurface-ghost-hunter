@@ -15,6 +15,7 @@ data/dem_cache/
 data/worldcover_cache/
 data/inventory_cache.json
 data/priority_zones.json
+data/coverage_grid.json
 data/v8_hunt/
 .agents/
 journal/STORY_INDEX.md
