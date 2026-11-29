@@ -51,8 +51,8 @@ flowchart TD
     H --> I[Sunday Local Triage UI<br/>Right: Verify · Down: Reject · Up: Flag · g: Maps]
 ```
 
-- **Stage 1 — Nightly Cloud Sweep (`pipeline/worker.py`):** Every night at `03:30 UTC`, GitHub Actions reads the cursor (`data/cursor.txt` for box mode or `data/cursor_corridors.txt` for multi-corridor polyline mode), pulls the next 8 tiles (5 years × 7 bands with `BICUBIC` upsampling: `R, G, B, NDVI, NDRE, NDMI, NDBI`), removes whole-field crop bias via Gaussian high-pass detrending, and runs geometric detection strictly on native 10m `NDVI` (with 20m `NDRE`/`NDMI` as supporting spectral confirmation).
-- **Stage 2 — Analytical Vetos (`pipeline/vetos.py` & `pipeline/osm.py`):** Automatically masks mapped OpenStreetMap roads/canals (`OSM_INFRA`), and kills modern concrete/asphalt (`NDBI > 0.08`), structures already obvious on Google Earth (`SURFACE_VISIBLE`), modern land-consolidation field grids (`CADASTRE_ALIGNED`), one-year tractor/irrigation tracks (`EPHEMERAL`), and weak/random geometry (`NO_GEOMETRY`).
+- **Stage 1 — Nightly Cloud Sweep (`pipeline/worker.py`):** Every night at `03:30 UTC`, GitHub Actions reads the cursor (`data/cursor.txt` for box mode or `data/cursor_corridors.txt` for multi-corridor polyline mode), pulls the next 6 tiles (5 years × 7 bands using server-side `ORBIT` pixel-wise median composites across `May 5 – June 20` with `BICUBIC` upsampling: `R, G, B, NDVI, NDRE, NDMI, NDBI`), removes whole-field crop bias via Gaussian high-pass detrending, and runs sign-pure persistence (`|pos - neg|`) and geometric detection strictly on native 10m `NDVI` (with 20m `NDRE`/`NDMI` as supporting spectral confirmation).
+- **Stage 2 — Analytical Vetos (`pipeline/vetos.py` & `pipeline/osm.py`):** Runs a single batched Overpass query (with 3-mirror fallback) to mask mapped roads/canals (`OSM_INFRA`) and settlements (`BUILT_UP`) per segment, alongside segment-level RGB surface masking (`SURFACE_VISIBLE`), length-filtered cadastre suppression (`CADASTRE_ALIGNED`), side-lobe echo removal, `EPHEMERAL`, and `NO_GEOMETRY` gates.
 - **Stage 3 — Sunday Keyboard Review (`triage.py`):** A dark-mode 4-panel viewer (`True Color RGB | 5-Year Crop-Mark | 5-Year SWIR Moisture | Persistence + Detected Geometry`) plus a year-by-year persistence bar chart (`2022–2026`). Hit `Right` to verify, `Down` to reject, `Up` to flag, `g` to pop open Google Maps Satellite directly in your browser, and `Left` to undo.
 
 ---
@@ -61,6 +61,7 @@ flowchart TD
 
 I document every Sunday's real results — including failures, naive assumptions, and calibration fixes — under [`journal/`](journal/week01_calibration.md):
 - **[Week 1 — The "125m Stadium Trap" & V1 → V4 Calibration](journal/week01_calibration.md):** First 96 km² Niğde sweep, why V1 found 0 villas, how `run_log.csv` exposed a 70m RGB dilation blanket (`67/70` windows vetoed), and the V4 overhaul (10m-only NDVI geometry, `BICUBIC` upsampling, and cadastral grid suppression).
+- **[Week 1 (Part II) — The Humbling Benchmark & Scientific Pivot](journal/week01_part2_scientific_pivot.md):** Why we killed Landsat/CNN hype, how our NASA TESS-style Injection-Recovery benchmark (`benchmarks/injection_recovery.py`) caught V5 collapsing from `100%` to `0–12%` on realistic farmland, and the 148-reference Central Anatolian literature review shaping V6.
 
 ---
 
@@ -104,11 +105,12 @@ git pull
 python triage.py
 ```
 
-### 4. Run the synthetic test suite
+### 4. Run the offline test suite & Injection-Recovery benchmark
 ```bash
-PYTHONPATH=. python -m unittest -v tests/test_ghost_pipeline.py
+PYTHONPATH=. python -m unittest discover -s tests -v
+PYTHONPATH=. python -m benchmarks.injection_recovery --mode synthetic --save-fig
 ```
-The 17-test suite (zero network calls) verifies the full pipeline against synthetic 5-year scenarios: a buried rectangular Roman foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid (vetoed), mapped OSM highways/canals (`OSM_INFRA` vetoed), a modern road visible in RGB (vetoed), a single-year tractor track (erased), collinear broken lines (not counted as parallel), modern concrete (vetoed), corridor polyline tiling/deduping/end-exclusion, CDSE 401 refresh / 403 fail-fast, plus paleochannel/spring extraction and coordinate encryption.
+The 22-test offline suite (zero network calls) verifies the full pipeline and benchmark against synthetic 5-year scenarios: a buried rectangular Roman foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid (vetoed), mapped OSM highways/canals (`OSM_INFRA` vetoed) and settlements (`BUILT_UP` vetoed while dry bare soil survives), a modern road visible in RGB (vetoed), a single-year tractor track (erased), collinear broken lines (not counted as parallel), corridor polyline tiling/deduping/end-exclusion, batched Overpass mirrors, CDSE 401 refresh / 403 fail-fast, paleochannel/spring extraction, coordinate encryption, and benchmark completeness/FP normalization.
 
 ---
 
@@ -116,21 +118,24 @@ The 17-test suite (zero network calls) verifies the full pipeline against synthe
 
 ```text
 .
-├── .github/workflows/nightly_ghost_hunt.yml   # Nightly 03:30 UTC GitHub Actions job
+├── .github/workflows/nightly_ghost_hunt.yml   # Nightly 03:30 UTC GitHub Actions job (6 tiles/night)
+├── benchmarks/
+│   └── injection_recovery.py                  # TESS-style Injection-Recovery completeness & FP/100 km² benchmark
 ├── core/
 │   ├── crypto.py                              # Zero-dependency HMAC-SHA256 coordinate encryption
 │   ├── notifier.py                            # Optional Telegram summary ping
 │   └── state.py                               # Cursor & CSV helpers
 ├── pipeline/
 │   ├── grid.py                                # Deterministic 2x2 km box & ancient-corridor polyline tile slicer
-│   ├── cdse.py                                # Copernicus CDSE OAuth + 5-year 7-band Process API (BICUBIC)
-│   ├── osm.py                                 # Overpass road/waterway rasterizer with graceful fallback
-│   ├── ghost_math.py                          # High-pass detrending, 5-year stacking, Ghost Index & byproducts
-│   ├── vetos.py                               # OSM, built-up, RGB visibility, cadastre, ephemerality & geometry vetos
+│   ├── cdse.py                                # Copernicus CDSE OAuth + 5-year ORBIT median Process API (BICUBIC)
+│   ├── osm.py                                 # Batched 3-mirror Overpass road/canal/settlement rasterizer
+│   ├── ghost_math.py                          # High-pass detrending, net persistence, segment-level vetos & byproducts
+│   ├── vetos.py                               # Geometry, ephemerality, RGB visibility & Ghost Index vetos
 │   └── worker.py                              # Nightly cloud scanner
 ├── journal/                                   # Weekly field logs & anonymized dark-mode figures
 ├── tests/
-│   └── test_ghost_pipeline.py                 # End-to-end synthetic 5-year test suite (17 tests)
+│   ├── test_ghost_pipeline.py                 # End-to-end synthetic 5-year pipeline tests (19 tests)
+│   └── test_benchmark.py                      # Offline Injection-Recovery benchmark tests (3 tests)
 ├── triage.py                                  # Dark-mode 4-panel Sunday keyboard reviewer
 ├── requirements-worker.txt                    # Lightweight CI dependencies
 └── requirements.txt                           # Full local environment (+ matplotlib, pandas)
