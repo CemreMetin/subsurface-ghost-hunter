@@ -85,13 +85,18 @@ Running V4 live on the next 8 Niğde tiles (`tiles 32..39`) immediately produced
 
 ![First 4 Real Niğde Ghost Candidates (V4, Coordinates Redacted)](figures/week01_v4_candidates_grid.png)
 
-Even a 10-second visual glance at the 4 anonymized cards shows the system working as intended:
-* **Candidate #1 (`87b0fb89`):** A major modern road/canal whose tan-on-tan shoulder slipped under the RGB threshold (`32%`) — instant `[Down]` reject in Sunday triage (and a clear signal that adding OSM road masking in Week 2 will eliminate these automatically).
-* **Candidates #2–#4 (`7fbae51d`, `22e891e4`, `acb54540`):** Faint dry-steppe and field-edge persistent anomalies invisible at a glance in RGB — queued for `[g]` Google Maps cross-check in `triage.py`.
+### First Live Sunday Triage Outcome (`0/4` Ruins, `4/4` Fast Rejects)
+All 4 candidates were triaged side-by-side with `triage.py` + Google Maps Satellite in under 3 minutes:
+* **#1 (`87b0fb89`):** Modern highway/canal corridor (low-contrast shoulder slipped under `32%` RGB) → **Rejected**
+* **#2 (`7fbae51d`):** Hillside dirt farm track + modern parcel boundary → **Rejected**
+* **#3 (`22e891e4`):** Narrow (~2m) vegetated drainage/irrigation ditches + dirt track (too thin for 10m Sentinel-2 RGB, clearly visible in high-res Google Maps) → **Rejected**
+* **#4 (`acb54540`):** Farm access driveway + gravel road / embankment → **Rejected**
+
+**Key takeaway:** Every single V4 false positive was modern linear infrastructure (roads, dirt tracks, irrigation ditches). Adding an **OpenStreetMap (`highway` + `waterway`) buffer mask** in Week 2 will eliminate this entire class automatically.
 
 ---
 
 ## 6. Next Up (Week 2)
-* Triage the first 4 V4 candidates locally (`python triage.py`) and log verified/rejected outcomes.
-* Add OSM road/canal masking (to auto-reject tan-on-tan highways like Candidate #1) and a fixed positive-control calibration set over known Tyana/Kemerhisar sites.
-* Explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).
+* Let V4 continue sweeping the remaining Niğde tiles nightly (`cursor = 40 -> 81`).
+* Add **OSM road & waterway masking** (to auto-reject highways, dirt tracks, and canals like Candidates #1–#4).
+* Build a fixed positive-control calibration set over known Tyana/Kemerhisar sites and explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).

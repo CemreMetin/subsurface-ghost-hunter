@@ -5,12 +5,17 @@ import webbrowser
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.widgets import Button
 import numpy as np
 import pandas as pd
 
 from core.crypto import decrypt_coords
 
 plt.rcParams["toolbar"] = "None"
+# Prevent Matplotlib built-in shortcuts from stealing 'g' (grid) or 'q' (quit)
+plt.rcParams["keymap.grid"] = []
+plt.rcParams["keymap.grid_minor"] = []
+plt.rcParams["keymap.quit"] = []
 
 
 def _load_local_env(env_path: str = ".env") -> None:
@@ -84,11 +89,17 @@ class GhostTriageUI:
         self.fig.text(
             0.03,
             0.02,
-            "[Right] Verify  |  [Down] Reject  |  [Up] Flag  |  [g] Open Google Maps  |  [Left] Undo  |  [q] Save & Quit",
+            "[Right] Verify  |  [Down] Reject  |  [Up] Flag  |  [g/m] Google Maps  |  [Left] Undo  |  [q] Save & Quit",
             color="#9aa4b2",
             fontsize=9,
             family="monospace",
         )
+
+        ax_btn = self.fig.add_axes([0.82, 0.012, 0.15, 0.042])
+        self.btn_maps = Button(ax_btn, "Open Google Maps", color="#1e293b", hovercolor="#0ea5e9")
+        self.btn_maps.label.set_color("#e6edf5")
+        self.btn_maps.label.set_fontsize(9)
+        self.btn_maps.on_clicked(lambda _ev: self.open_google_maps())
 
         self.fig.canvas.mpl_connect("key_press_event", self.on_key)
         self.fig.canvas.mpl_connect("close_event", self.on_close)
@@ -241,17 +252,18 @@ class GhostTriageUI:
         self.save_decisions()
 
     def on_key(self, event):
-        if event.key == "right":
+        key = (event.key or "").lower()
+        if key == "right":
             self.record_decision("verified")
-        elif event.key == "down":
+        elif key == "down":
             self.record_decision("rejected")
-        elif event.key == "up":
+        elif key == "up":
             self.record_decision("flagged")
-        elif event.key == "left":
+        elif key == "left":
             self.undo()
-        elif event.key == "g":
+        elif key in ("g", "m"):
             self.open_google_maps()
-        elif event.key in ("q", "escape"):
+        elif key in ("q", "escape"):
             self.save_decisions()
             plt.close(self.fig)
             sys.exit(0)
