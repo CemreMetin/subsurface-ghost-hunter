@@ -359,6 +359,7 @@ def _median_rgb(raw: np.ndarray) -> np.ndarray:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="A3 positive-control benchmark on known Anatolian sites")
     parser.add_argument("--sites", default="", help="comma-separated site names (default: all)")
+    parser.add_argument("--sites-file", default=str(SITES_PATH), help="site list JSON (gitignored)")
     parser.add_argument("--seasons", default=",".join(SEASONS))
     parser.add_argument("--max-pu", type=float, default=1300.0, help="stop fetching once this many PU are spent")
     parser.add_argument("--gallery", type=int, default=4, help="number of sites in the gallery")
@@ -367,7 +368,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from benchmarks.injection_recovery import _load_dotenv
 
     _load_dotenv()
-    sites = load_sites()
+    sites = load_sites(Path(args.sites_file))
     if args.sites:
         wanted = set(args.sites.split(","))
         sites = [s for s in sites if s["name"] in wanted]
@@ -467,11 +468,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"{site['name']:20s} {radius:>4.0f}m {season:13s} " +
                   " ".join(f"{c['z_median']:+6.2f}[{c['z_net']:.1f}]" for c in cells))
 
-    with (A3_DIR / "contrast.csv").open("w", newline="", encoding="utf-8") as fh:
+    with (A3_DIR / f"contrast_{Path(args.sites_file).stem}.csv").open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(con_rows[0]) if con_rows else ["site"])
         writer.writeheader()
         writer.writerows(con_rows)
-    if gallery:
+    if gallery and args.gallery > 0:
         gallery.sort(key=lambda g: -abs(g["best_d"]))
         print(f"\nSaved gallery: {save_gallery(gallery[: args.gallery])}")
     return 0
