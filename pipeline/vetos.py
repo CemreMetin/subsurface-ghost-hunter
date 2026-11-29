@@ -20,7 +20,7 @@ def run_archaeo_vetos(metrics: Dict[str, float]) -> Tuple[bool, str]:
     if mean_ndbi > 0.08:
         return False, f"BUILT_UP (NDBI={mean_ndbi:.2f})"
 
-    if rgb_visibility > 0.58:
+    if rgb_visibility > 0.40:
         return False, f"SURFACE_VISIBLE (RGB={rgb_visibility:.2f})"
 
     if persistence < 0.50:

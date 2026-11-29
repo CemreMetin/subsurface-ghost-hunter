@@ -247,11 +247,12 @@ def analyze_multiyear_tile(
 
     byproducts = _extract_byproducts(tile_index, stacked_ndmi, persist_pos_ndmi, good_pixel, transform)
 
-    # Surface RGB edge map (used to penalize anything already obvious on Google Earth)
+    # Surface RGB edge map: mild blur suppresses soil texture while keeping strong real roads/walls
     rgb_u8 = _stretch_rgb_u8(median_rgb, good_pixel)
     rgb_gray = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY)
-    rgb_edges = cv2.Canny(rgb_gray, 45, 130)
-    rgb_edges_dilated = cv2.dilate(rgb_edges, np.ones((9, 9), np.uint8), iterations=1) > 0
+    rgb_smooth = cv2.GaussianBlur(rgb_gray, (0, 0), sigmaX=0.8, sigmaY=0.8)
+    rgb_edges = cv2.Canny(rgb_smooth, 70, 160)
+    rgb_edges_dilated = cv2.dilate(rgb_edges, np.ones((5, 5), np.uint8), iterations=1) > 0
 
     # Soft persistence weighting + mild smoothing to tolerate 0.5-1.0 px inter-year jitter
     soft_weight = np.power(np.clip(temporal_persistence, 0.0, 1.0), 1.5)
