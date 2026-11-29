@@ -10,3 +10,4 @@ triage_logs/
 *.png
 !journal/figures/*.png
 copernicus_sentinel_pazar_otomasyonu_mimarisi.md
+data/benchmark_cache/
