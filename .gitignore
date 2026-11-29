@@ -11,3 +11,11 @@ triage_logs/
 !journal/figures/*.png
 copernicus_sentinel_pazar_otomasyonu_mimarisi.md
 data/benchmark_cache/
+data/dem_cache/
+data/worldcover_cache/
+data/inventory_cache.json
+data/priority_zones.json
+data/v8_hunt/
+.agents/
+journal/STORY_INDEX.md
+journal/personal/
