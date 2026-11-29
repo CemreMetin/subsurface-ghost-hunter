@@ -51,6 +51,8 @@ jobs:
           CDSE_CLIENT_ID: ${{ secrets.CDSE_CLIENT_ID }}
           CDSE_CLIENT_SECRET: ${{ secrets.CDSE_CLIENT_SECRET }}
           TARGET_BBOX: ${{ secrets.TARGET_BBOX }}
+          # Optional; when set it replaces TARGET_BBOX (see pipeline/grid.py parse_corridors).
+          TARGET_CORRIDORS: ${{ secrets.TARGET_CORRIDORS }}
           COORD_SECRET: ${{ secrets.COORD_SECRET }}
           IGNORE_SALT: ${{ secrets.IGNORE_SALT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -66,7 +68,7 @@ jobs:
         run: |
           git config user.name "Subsurface Ghost Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/cursor.txt
+          git add data/cursor*.txt
           [ -d pending_candidates ] && git add pending_candidates/ || true
           compgen -G "data/*.csv" > /dev/null && git add data/*.csv || true
           if ! git diff --cached --quiet; then

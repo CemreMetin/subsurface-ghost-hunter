@@ -51,8 +51,8 @@ flowchart TD
     H --> I[Sunday Local Triage UI<br/>Right: Verify · Down: Reject · Up: Flag · g: Maps]
 ```
 
-- **Stage 1 — Nightly Cloud Sweep (`pipeline/worker.py`):** Every night at `03:30 UTC`, GitHub Actions reads `data/cursor.txt`, pulls the next 8 tiles (5 years × 7 bands with `BICUBIC` upsampling: `R, G, B, NDVI, NDRE, NDMI, NDBI`), removes whole-field crop bias via Gaussian high-pass detrending, and runs geometric detection strictly on native 10m `NDVI` (with 20m `NDRE`/`NDMI` as supporting spectral confirmation).
-- **Stage 2 — Analytical Vetos (`pipeline/vetos.py`):** Automatically kills modern concrete/asphalt (`NDBI > 0.08`), structures already obvious on Google Earth (`SURFACE_VISIBLE`), modern land-consolidation field grids (`CADASTRE_ALIGNED`), one-year tractor/irrigation tracks (`EPHEMERAL`), and weak/random geometry (`NO_GEOMETRY`).
+- **Stage 1 — Nightly Cloud Sweep (`pipeline/worker.py`):** Every night at `03:30 UTC`, GitHub Actions reads the cursor (`data/cursor.txt` for box mode or `data/cursor_corridors.txt` for multi-corridor polyline mode), pulls the next 8 tiles (5 years × 7 bands with `BICUBIC` upsampling: `R, G, B, NDVI, NDRE, NDMI, NDBI`), removes whole-field crop bias via Gaussian high-pass detrending, and runs geometric detection strictly on native 10m `NDVI` (with 20m `NDRE`/`NDMI` as supporting spectral confirmation).
+- **Stage 2 — Analytical Vetos (`pipeline/vetos.py` & `pipeline/osm.py`):** Automatically masks mapped OpenStreetMap roads/canals (`OSM_INFRA`), and kills modern concrete/asphalt (`NDBI > 0.08`), structures already obvious on Google Earth (`SURFACE_VISIBLE`), modern land-consolidation field grids (`CADASTRE_ALIGNED`), one-year tractor/irrigation tracks (`EPHEMERAL`), and weak/random geometry (`NO_GEOMETRY`).
 - **Stage 3 — Sunday Keyboard Review (`triage.py`):** A dark-mode 4-panel viewer (`True Color RGB | 5-Year Crop-Mark | 5-Year SWIR Moisture | Persistence + Detected Geometry`) plus a year-by-year persistence bar chart (`2022–2026`). Hit `Right` to verify, `Down` to reject, `Up` to flag, `g` to pop open Google Maps Satellite directly in your browser, and `Left` to undo.
 
 ---
@@ -73,7 +73,8 @@ In your repo under **Settings → Secrets and variables → Actions**, add:
 | :--- | :---: | :--- |
 | `CDSE_CLIENT_ID` | Yes | Free OAuth Client ID from [dataspace.copernicus.eu](https://dataspace.copernicus.eu) → User Settings → OAuth Clients |
 | `CDSE_CLIENT_SECRET` | Yes | CDSE OAuth Client Secret |
-| `TARGET_BBOX` | Yes | Search area as `min_lon,min_lat,max_lon,max_lat` (e.g. a 20×20 km valley) |
+| `TARGET_BBOX` | Yes* | Search area as `min_lon,min_lat,max_lon,max_lat` (used when `TARGET_CORRIDORS` is unset) |
+| `TARGET_CORRIDORS` | Optional | Inter-node ancient corridors (`lon,lat:lon,lat;...`, supports polylines; skips excavated ends and interleaves tiles across corridors) |
 | `COORD_SECRET` | Yes | Strong secret key (min. 16 characters) used to encrypt/decrypt coordinates in `.npz` and `.csv` files |
 | `IGNORE_SALT` | Optional | Salt for anonymous hash IDs (min. 16 characters; defaults to `COORD_SECRET`) |
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram bot token for nightly summaries (silently skipped if unset) |
@@ -107,7 +108,7 @@ python triage.py
 ```bash
 PYTHONPATH=. python -m unittest -v tests/test_ghost_pipeline.py
 ```
-The 11-test suite verifies the full pipeline against synthetic 5-year scenarios: a buried rectangular Roman foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid (vetoed), a modern road visible in RGB (vetoed), a single-year tractor track (erased), collinear broken lines (not counted as parallel), modern concrete (vetoed), CDSE 401 refresh / 403 fail-fast, plus paleochannel/spring extraction and coordinate encryption.
+The 17-test suite (zero network calls) verifies the full pipeline against synthetic 5-year scenarios: a buried rectangular Roman foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid (vetoed), mapped OSM highways/canals (`OSM_INFRA` vetoed), a modern road visible in RGB (vetoed), a single-year tractor track (erased), collinear broken lines (not counted as parallel), modern concrete (vetoed), corridor polyline tiling/deduping/end-exclusion, CDSE 401 refresh / 403 fail-fast, plus paleochannel/spring extraction and coordinate encryption.
 
 ---
 
@@ -121,13 +122,15 @@ The 11-test suite verifies the full pipeline against synthetic 5-year scenarios:
 │   ├── notifier.py                            # Optional Telegram summary ping
 │   └── state.py                               # Cursor & CSV helpers
 ├── pipeline/
-│   ├── grid.py                                # Deterministic 2x2 km overlapping tile slicer
-│   ├── cdse.py                                # Copernicus CDSE OAuth + 5-year 7-band Process API
+│   ├── grid.py                                # Deterministic 2x2 km box & ancient-corridor polyline tile slicer
+│   ├── cdse.py                                # Copernicus CDSE OAuth + 5-year 7-band Process API (BICUBIC)
+│   ├── osm.py                                 # Overpass road/waterway rasterizer with graceful fallback
 │   ├── ghost_math.py                          # High-pass detrending, 5-year stacking, Ghost Index & byproducts
-│   ├── vetos.py                               # Built-up, RGB visibility, ephemerality & geometry vetos
+│   ├── vetos.py                               # OSM, built-up, RGB visibility, cadastre, ephemerality & geometry vetos
 │   └── worker.py                              # Nightly cloud scanner
+├── journal/                                   # Weekly field logs & anonymized dark-mode figures
 ├── tests/
-│   └── test_ghost_pipeline.py                 # End-to-end synthetic 5-year test suite
+│   └── test_ghost_pipeline.py                 # End-to-end synthetic 5-year test suite (17 tests)
 ├── triage.py                                  # Dark-mode 4-panel Sunday keyboard reviewer
 ├── requirements-worker.txt                    # Lightweight CI dependencies
 └── requirements.txt                           # Full local environment (+ matplotlib, pandas)

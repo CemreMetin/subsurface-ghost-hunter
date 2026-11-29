@@ -96,7 +96,11 @@ All 4 candidates were triaged side-by-side with `triage.py` + Google Maps Satell
 
 ---
 
-## 6. Next Up (Week 2)
-* Let V4 continue sweeping the remaining Niğde tiles nightly (`cursor = 40 -> 81`).
-* Add **OSM road & waterway masking** (to auto-reject highways, dirt tracks, and canals like Candidates #1–#4).
-* Build a fixed positive-control calibration set over known Tyana/Kemerhisar sites and explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).
+## 6. V5 Deployed & Next Up (Week 2)
+Right after Sunday #1 triage, **V5** was implemented and verified (**17/17 offline tests passing**):
+* **Ancient Corridor Mode (`TARGET_CORRIDORS`):** Supports multi-point polylines connecting historic hubs, excludes already-excavated anchor centers (`3 km` radius), deduplicates tiles on a shared grid, interleaves corridors round-robin, and tracks progress separately in an HMAC-fingerprinted `data/cursor_corridors.txt`.
+* **OSM Road & Canal Masking (`pipeline/osm.py` + `OSM_INFRA` veto):** Rasterizes Overpass `highway`/`waterway` vectors (±2 px normal, ±4 px major highways/canals) with zero-crash fallback so mapped modern roads don't eat candidate slots.
+
+Next up for Week 2:
+* Let V5 sweep the remaining Kemerhisar–Bor tiles (with live `OSM_INFRA` masking) while preparing a prioritized Tier 1 / Tier 2 corridor list across Niğde's outer plains (Konya Plain approach, Aladağlar plain, Cilician Gates, caravanserai routes).
+* Evaluate whether unmapped rural dirt tracks/ditches need a dedicated single-axis linear veto in V6, and explore adding **Copernicus GLO-30 DEM Hillshade** (30m open elevation relief).

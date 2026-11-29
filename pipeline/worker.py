@@ -1,5 +1,8 @@
 import datetime
 import gc
+import hashlib
+import hmac
+import json
 import os
 import sys
 from typing import List
@@ -11,11 +14,13 @@ from core.notifier import send_telegram_summary
 from core.state import append_csv_rows, load_cursor, save_cursor
 from pipeline.cdse import CdseApiError, CdseAuth, fetch_multiyear_stack, target_years
 from pipeline.ghost_math import ByproductDetection, GhostCandidate, analyze_multiyear_tile
-from pipeline.grid import generate_grid_tiles, parse_bbox
+from pipeline.grid import generate_corridor_tiles, generate_grid_tiles, parse_bbox, parse_corridors
+from pipeline.osm import fetch_infra_ways, rasterize_infra
 
 DATA_DIR = "data"
 PENDING_DIR = "pending_candidates"
 CURSOR_FILE = os.path.join(DATA_DIR, "cursor.txt")
+CORRIDOR_CURSOR_FILE = os.path.join(DATA_DIR, "cursor_corridors.txt")
 PALEO_CSV = os.path.join(DATA_DIR, "paleochannels.csv")
 SPRINGS_CSV = os.path.join(DATA_DIR, "subsurface_springs.csv")
 RUN_LOG_CSV = os.path.join(DATA_DIR, "run_log.csv")
@@ -123,7 +128,6 @@ def _save_byproducts(
 
 
 def run_batch() -> None:
-    bbox = parse_bbox(os.environ["TARGET_BBOX"])
     client_id = os.environ["CDSE_CLIENT_ID"]
     client_secret = os.environ["CDSE_CLIENT_SECRET"]
     coord_secret = require_secret(os.environ.get("COORD_SECRET", "").strip(), "COORD_SECRET")
@@ -137,9 +141,22 @@ def run_batch() -> None:
     num_years = int(os.environ.get("STACK_YEARS", "5"))
     dry_run = os.environ.get("DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
 
-    tiles = generate_grid_tiles(bbox, tile_km=tile_km)
+    corridors_raw = os.environ.get("TARGET_CORRIDORS", "").strip()
+    if corridors_raw:
+        corridors = parse_corridors(corridors_raw)
+        tiles = generate_corridor_tiles(corridors, tile_km=tile_km)
+        cursor_file = CORRIDOR_CURSOR_FILE
+        # Keyed HMAC: ties the cursor to this exact tile list without revealing the corridors.
+        spec = json.dumps({"corridors": corridors, "tile_km": tile_km}, sort_keys=True)
+        fingerprint = hmac.new(coord_secret.encode("utf-8"), spec.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+        print(f"Corridor mode: {len(corridors)} corridors.")
+    else:
+        tiles = generate_grid_tiles(parse_bbox(os.environ.get("TARGET_BBOX", "")), tile_km=tile_km)
+        cursor_file, fingerprint = CURSOR_FILE, ""
     total_tiles = len(tiles)
-    start_idx = load_cursor(CURSOR_FILE)
+    if total_tiles == 0:
+        raise ValueError("Tile list is empty: check TARGET_CORRIDORS width/end exclusions or TARGET_BBOX.")
+    start_idx = load_cursor(cursor_file, fingerprint)
 
     if start_idx >= total_tiles:
         print(f"Full grid sweep complete ({total_tiles} tiles). Wrapping cursor back to 0.")
@@ -158,6 +175,7 @@ def run_batch() -> None:
     total_vetos: dict[str, int] = {}
     next_cursor = start_idx
     batch_error = None
+    osm_unavailable = 0
 
     for tile in batch:
         try:
@@ -165,7 +183,16 @@ def run_batch() -> None:
             if transform is None or len(got_years) < 3:
                 print(f"Tile #{tile.index}: too few clear seasons ({len(got_years)}), skipping.")
             else:
-                cands, bps, vetos = analyze_multiyear_tile(tile.index, got_years, stack, transform)
+                ways, osm_status = fetch_infra_ways(tile.bbox)
+                if ways is None:
+                    osm_unavailable += 1
+                    print(f"Tile #{tile.index}: OSM mask unavailable ({osm_status}); continuing without it.")
+                    infra_mask = None
+                else:
+                    infra_mask = rasterize_infra(ways, transform, stack.shape[-2:])
+                cands, bps, vetos = analyze_multiyear_tile(
+                    tile.index, got_years, stack, transform, infra_mask=infra_mask
+                )
                 all_candidates.extend(cands)
                 all_byproducts.extend(bps)
                 for k, v in vetos.items():
@@ -189,7 +216,10 @@ def run_batch() -> None:
         print(f"{batch_error}. Stopping batch; cursor stays at tile #{next_cursor}.")
 
     all_candidates.sort(key=lambda c: -c.ghost_index)
-    print(f"Batch summary: candidates={len(all_candidates)}, byproducts={len(all_byproducts)}, vetos={total_vetos}")
+    print(
+        f"Batch summary: candidates={len(all_candidates)}, byproducts={len(all_byproducts)}, "
+        f"vetos={total_vetos}, osm_unavailable_tiles={osm_unavailable}"
+    )
 
     if dry_run:
         print("[DRY_RUN] Nothing written to disk.")
@@ -227,7 +257,7 @@ def run_batch() -> None:
             }
         ],
     )
-    save_cursor(CURSOR_FILE, next_cursor)
+    save_cursor(cursor_file, next_cursor, fingerprint)
 
     summary = (
         f"🏺 *Subsurface Ghost Hunter Summary*\n"

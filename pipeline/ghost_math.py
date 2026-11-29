@@ -201,6 +201,34 @@ def _split_cadastral(
     return (np.asarray(free).reshape(-1, 1, 4) if free else None), ratio
 
 
+def _split_infra(
+    lines: Optional[np.ndarray],
+    infra_mask: Optional[np.ndarray],
+    min_overlap: float = 0.5,
+) -> Tuple[Optional[np.ndarray], float]:
+    """
+    Drop segments that run along mapped OSM roads/waterways (>= min_overlap of sampled points
+    inside the buffered mask). Returns (remaining lines or None, length share of OSM segments).
+    """
+    if lines is None or len(lines) == 0 or infra_mask is None or not infra_mask.any():
+        return lines, 0.0
+    h, w = infra_mask.shape
+    keep, infra_len, total_len = [], 0.0, 0.0
+    for row in np.asarray(lines).reshape(-1, 4):
+        x1, y1, x2, y2 = [float(v) for v in row]
+        length = math.hypot(x2 - x1, y2 - y1)
+        n = max(int(length), 2)
+        xs = np.clip(np.round(np.linspace(x1, x2, n)).astype(int), 0, w - 1)
+        ys = np.clip(np.round(np.linspace(y1, y2, n)).astype(int), 0, h - 1)
+        total_len += length
+        if float(np.mean(infra_mask[ys, xs])) >= min_overlap:
+            infra_len += length
+        else:
+            keep.append(row)
+    ratio = infra_len / total_len if total_len > 0.0 else 0.0
+    return (np.asarray(keep).reshape(-1, 1, 4) if keep else None), ratio
+
+
 def _count_roman_geometry(lines: Optional[np.ndarray]) -> Tuple[int, int, int]:
     """
     Count human-made geometric signatures among detected line segments:
@@ -315,6 +343,7 @@ def analyze_multiyear_tile(
     window_size: int = 96,
     stride: int = 64,
     max_candidates_per_tile: int = 2,
+    infra_mask: Optional[np.ndarray] = None,
 ) -> Tuple[List[GhostCandidate], List[ByproductDetection], Dict[str, int]]:
     """
     Stack a 5-year (T, 7, H, W) Sentinel-2 cube like a long-exposure photograph:
@@ -424,8 +453,10 @@ def analyze_multiyear_tile(
             edges[invalid_border[y : y + window_size, x : x + window_size]] = 0
 
             lines = cv2.HoughLinesP(edges, **HOUGH_PARAMS)
+            win_infra = None if infra_mask is None else infra_mask[y : y + window_size, x : x + window_size]
+            non_infra_lines, infra_ratio = _split_infra(lines, win_infra)
             free_lines, cadastre_ratio = _split_cadastral(
-                lines, cadastre_angles, corridor[y : y + window_size, x : x + window_size]
+                non_infra_lines, cadastre_angles, corridor[y : y + window_size, x : x + window_size]
             )
             line_count, ortho_pairs, parallel_pairs = _count_roman_geometry(free_lines)
 
@@ -461,6 +492,7 @@ def analyze_multiyear_tile(
             metrics = {
                 "mean_ndbi": mean_ndbi,
                 "rgb_visibility": rgb_visibility,
+                "infra_ratio": infra_ratio,
                 "cadastre_ratio": cadastre_ratio,
                 "temporal_persistence": mean_pers,
                 "line_count": line_count,

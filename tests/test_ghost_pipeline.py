@@ -1,14 +1,20 @@
+import math
+import os
+import tempfile
 import unittest
 from unittest import mock
 
 import cv2
 import numpy as np
+import requests
 from rasterio.transform import from_bounds
 
 from core.crypto import coord_hash, decrypt_coords, encrypt_coords
+from core.state import load_cursor, save_cursor
 from pipeline.cdse import CdseApiError, fetch_yearly_composite
 from pipeline.ghost_math import _count_roman_geometry, analyze_multiyear_tile
-from pipeline.grid import generate_grid_tiles, parse_bbox
+from pipeline.grid import generate_corridor_tiles, generate_grid_tiles, parse_bbox, parse_corridors
+from pipeline.osm import fetch_infra_ways, rasterize_infra
 
 
 def _make_5year_stack(
@@ -178,6 +184,92 @@ class TestGhostPipeline(unittest.TestCase):
         auth.refresh.assert_called_once()
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer new")
         self.assertIn("403", str(ctx.exception))
+
+
+class TestCorridorsAndOsm(unittest.TestCase):
+    TWO_CORRIDORS = "34.50,37.83:34.71,37.95;34.50,37.83:34.40,37.65"
+
+    def test_parse_corridors_formats_and_errors(self) -> None:
+        cs = parse_corridors(self.TWO_CORRIDORS + ";34.1,37.1:34.2,37.2:34.3,37.1")
+        self.assertEqual(len(cs), 3)
+        self.assertEqual(cs[2][1], (34.2, 37.2))
+        for bad in ("34.5,37.8", "34.5:37.8", "", "34.5,37.8:500,37.9"):
+            with self.assertRaises(ValueError):
+                parse_corridors(bad)
+
+    def test_corridor_tiles_width_ends_dedupe_and_interleave(self) -> None:
+        corridors = parse_corridors(self.TWO_CORRIDORS)
+        tiles = generate_corridor_tiles(corridors, corridor_width_km=6.0, exclude_ends_km=3.0)
+        self.assertGreater(len(tiles), 10)
+        self.assertEqual([t.index for t in tiles], list(range(len(tiles))))
+        self.assertEqual(len({t.bbox for t in tiles}), len(tiles))
+
+        lat0 = 37.8
+        kx, ky = 111.32 * math.cos(math.radians(lat0)), 111.32
+
+        def km(a, b):
+            return math.hypot((a[0] - b[0]) * kx, (a[1] - b[1]) * ky)
+
+        centres = [((t.bbox[0] + t.bbox[2]) / 2, (t.bbox[1] + t.bbox[3]) / 2) for t in tiles]
+        for c in centres:
+            for corridor in corridors:
+                self.assertGreater(km(c, corridor[0]), 2.9)
+                self.assertGreater(km(c, corridor[-1]), 2.9)
+
+        # Round-robin: with two far-apart corridors the tiles alternate north / south.
+        apart = generate_corridor_tiles(parse_corridors("34.40,37.90:34.80,37.90;34.40,37.50:34.80,37.50"))
+        north = [(t.bbox[1] + t.bbox[3]) / 2 > 37.7 for t in apart[:6]]
+        self.assertEqual(north, [True, False, True, False, True, False])
+
+        # A duplicated corridor adds no new tiles.
+        dup = generate_corridor_tiles(corridors + [corridors[0]])
+        self.assertEqual({t.bbox for t in dup}, {t.bbox for t in tiles})
+
+    def test_fingerprinted_cursor_resets_when_tile_list_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cursor_corridors.txt")
+            save_cursor(path, 12, "aaaa")
+            self.assertEqual(load_cursor(path, "aaaa"), 12)
+            self.assertEqual(load_cursor(path, "bbbb"), 0)
+
+    def test_overpass_failure_falls_back_without_raising(self) -> None:
+        busy = mock.Mock(ok=False, status_code=429)
+        with mock.patch("pipeline.osm.requests.post", side_effect=[busy, busy]) as post, \
+                mock.patch("pipeline.osm.time.sleep"):
+            ways, reason = fetch_infra_ways((34.5, 37.8, 34.52, 37.82))
+        self.assertIsNone(ways)
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(reason, "HTTP 429")
+        self.assertNotIn("34.5", reason)
+
+        with mock.patch("pipeline.osm.requests.post", side_effect=requests.Timeout("slow")), \
+                mock.patch("pipeline.osm.time.sleep"):
+            ways, reason = fetch_infra_ways((34.5, 37.8, 34.52, 37.82))
+        self.assertIsNone(ways)
+        self.assertIn("Timeout", reason)
+
+    def test_overpass_ways_rasterized_with_buffer(self) -> None:
+        tf = from_bounds(34.50, 37.80, 34.523, 37.818, 256, 256)
+        lat = 37.809
+        ok = mock.Mock(ok=True, status_code=200)
+        ok.json.return_value = {"elements": [
+            {"tags": {"highway": "track"}, "geometry": [{"lon": 34.501, "lat": lat}, {"lon": 34.522, "lat": lat}]},
+        ]}
+        with mock.patch("pipeline.osm.requests.post", return_value=ok):
+            ways, reason = fetch_infra_ways((34.50, 37.80, 34.523, 37.818))
+        self.assertEqual(reason, "ok")
+        mask = rasterize_infra(ways, tf, (256, 256))
+        row = int(round((~tf @ (34.51, lat))[1]))
+        self.assertTrue(mask[row - 2 : row + 3, 128].all())
+        self.assertFalse(mask[row + 4, 128])
+
+    def test_villa_on_mapped_road_vetoed_as_osm_infra(self) -> None:
+        years, stack, tf = _make_5year_stack(buried_roman_villa=True)
+        infra = np.zeros((256, 256), dtype=bool)
+        infra[10:95, 10:95] = True
+        cands, _, vetos = analyze_multiyear_tile(7, years, stack, tf, infra_mask=infra)
+        self.assertEqual(len(cands), 0)
+        self.assertGreater(vetos.get("OSM_INFRA", 0), 0)
 
 
 if __name__ == "__main__":
