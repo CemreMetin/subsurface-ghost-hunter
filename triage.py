@@ -90,14 +90,15 @@ class GhostTriageUI:
         self.ax_crop = self.fig.add_axes([0.27, 0.30, 0.22, 0.54], facecolor="#1a1d24")
         self.ax_ndmi = self.fig.add_axes([0.51, 0.30, 0.22, 0.54], facecolor="#1a1d24")
         self.ax_ghost = self.fig.add_axes([0.75, 0.30, 0.22, 0.54], facecolor="#1a1d24")
-        self.ax_years = self.fig.add_axes([0.08, 0.10, 0.84, 0.14], facecolor="#171a21")
+        # Bottom strip, top to bottom: year bars, shortcut line, buttons; none of them overlap.
+        self.ax_years = self.fig.add_axes([0.08, 0.135, 0.84, 0.12], facecolor="#171a21")
 
         self.hud = self.fig.text(
-            0.03, 0.90, "", color="#00F0FF", fontsize=10.5, family="monospace"
+            0.03, 0.90, "", color="#00F0FF", fontsize=9.5, family="monospace"
         )
         self.fig.text(
             0.03,
-            0.02,
+            0.065,
             "[Right] Verify | [Down] Reject | [Up] Flag | [g/m] Maps | [k] Kultur Env. | [c] CORONA | [Left] Undo | [q] Quit",
             color="#9aa4b2",
             fontsize=9,
@@ -141,9 +142,9 @@ class GhostTriageUI:
             h_m, sd_m, prom, slope, ndmi_z, bsi_z, m_pers, vis_z = self.mound_scalars[r]
             self.hud.set_text(
                 f"MOUND {self.idx + 1}/{self.total} | ID: {hid} | DEM height: {h_m:.1f} m | Plain SD: {sd_m:.2f} m | "
-                f"Prominence z: {prom:.1f} | Max slope: {slope:.1f} deg\n"
-                f"5-yr NDMI z: {ndmi_z:+.2f} | BSI z: {bsi_z:+.2f} | Persistence: {m_pers * 100:.0f}% | "
-                f"RGB z: {vis_z:+.2f} | NDBI: {ndbi:.2f} | Coords: {coord_str}"
+                f"Prom z: {prom:.1f} | Slope: {slope:.1f} deg\n"
+                f"NDMI z: {ndmi_z:+.2f} | BSI z: {bsi_z:+.2f} | Persist: {m_pers * 100:.0f}% | RGB z: {vis_z:+.2f} | "
+                f"NDBI: {ndbi:.2f} | {coord_str}"
             )
         else:
             self.hud.set_text(

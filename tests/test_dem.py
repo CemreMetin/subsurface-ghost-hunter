@@ -80,14 +80,49 @@ class TestDemMounds(unittest.TestCase):
         self.assertLess(t["max_slope_deg"], 17.0)
         self.assertGreater(t["prominence_z"], 2.0)
         self.assertEqual(t["dem_patch"].shape, (dem.PATCH_PX, dem.PATCH_PX))
-        self.assertTrue({"lat", "lon", "height_m", "plain_sd_m", "prominence_z", "max_slope_deg", "dem_patch"} <= set(t))
-        # Only the slope mask can reject the cone: it is 24 m high on a flat ring.
+        self.assertTrue({"lat", "lon", "height_m", "plain_sd_m", "prominence_z", "max_slope_deg", "dem_patch",
+                         "dome_px", "elongation", "fill_ratio"} <= set(t))
+        self.assertGreaterEqual(t["dome_px"], 14)
+        self.assertLess(t["elongation"], 1.6)
+        self.assertGreater(t["fill_ratio"], 0.1)
+        # The cone is 24 m high on a flat ring; with the dome filters off only the slope mask rejects it.
         self.assertFalse([m for m in found if dist(m, clat, clon) < 120])
-        loose = find_mounds_in_array(z, tf, max_slope_deg=60.0)
+        no_dome = dict(min_dome_px=1, min_fill_ratio=-1.0, max_elongation=1e9)
+        self.assertFalse([m for m in find_mounds_in_array(z, tf, **no_dome) if dist(m, clat, clon) < 120])
+        loose = find_mounds_in_array(z, tf, max_slope_deg=60.0, **no_dome)
         self.assertTrue([m for m in loose if dist(m, clat, clon) < 120])
         # Nothing on the 25 deg ridge.
         ridge_lon = (tf @ (240.5, 0))[0]
         self.assertFalse([m for m in found if abs(m["lon"] - ridge_lon) * dx / ARCSEC < 700])
+
+    def test_dome_geometry_rejects_pylon_and_canal_bank(self) -> None:
+        rng = np.random.default_rng(3)
+        h, w = 200, 200
+        tf = from_origin(LON0, LAT0, ARCSEC, ARCSEC)
+        dx = ARCSEC * dem.M_PER_DEG * math.cos(math.radians(LAT0 - h * ARCSEC / 2))
+        z = 1000.0 + rng.normal(0.0, 0.2, (h, w))
+        z[50, 50] += 10.0  # pylon: one 30 m pixel
+        z[140:142, 20:180] += 5.0  # canal bank: ~60 m wide, ~3.9 km long, crosses the 300 m dome disc
+        z = z.astype(np.float32)
+        no_dome = dict(min_dome_px=1, min_fill_ratio=-1.0, max_elongation=1e9)
+
+        def near(found, r, c, tol_m=100):
+            lat, lon = _latlon(tf, (r, c))
+            return [m for m in found if math.hypot((m["lat"] - lat) * dem.M_PER_DEG, (m["lon"] - lon) * dx / ARCSEC) < tol_m]
+
+        def on_bank(found):
+            lat, _ = _latlon(tf, (140.5, 0))
+            return [m for m in found if abs(m["lat"] - lat) * dem.M_PER_DEG < 60]
+
+        loose = find_mounds_in_array(z, tf, **no_dome)
+        self.assertTrue(near(loose, 50, 50))
+        self.assertTrue(on_bank(loose))
+        self.assertGreater(on_bank(loose)[0]["elongation"], 2.5)
+        self.assertLessEqual(near(loose, 50, 50)[0]["dome_px"], 4)
+        strict = find_mounds_in_array(z, tf)
+        self.assertFalse(near(strict, 50, 50))
+        self.assertFalse(on_bank(strict))
+        self.assertFalse(on_bank(find_mounds_in_array(z, tf, min_dome_px=1, min_fill_ratio=-1.0)))  # elongation alone
 
     def test_bbox_filter_and_min_separation(self) -> None:
         z, tf, feats, _ = _scene()

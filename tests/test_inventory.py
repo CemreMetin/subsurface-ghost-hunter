@@ -40,6 +40,7 @@ OVERPASS = {"elements": [
     {"type": "node", "id": 4, "lat": 38.19, "lon": 34.19, "tags": {"natural": "peak", "name": "Kızıltepe"}},
     {"type": "node", "id": 5, "lat": 38.03, "lon": 34.19, "tags": {"natural": "volcano"}},
     {"type": "way", "id": 6, "tags": {"landuse": "industrial"}},  # no centre: skipped
+    {"type": "node", "id": 7, "lat": 38.07, "lon": 34.07, "tags": {"power": "tower"}},
 ]}
 
 
@@ -80,6 +81,7 @@ class TestInventory(unittest.TestCase):
         self.assertIn("quarry", kinds.values())
         self.assertIn("volcano", kinds.values())
         self.assertNotIn("industrial", kinds.values())
+        self.assertIn("tower", kinds.values())
         self.assertNotIn("38.1", log)  # no coordinates in the log
         self.assertIn("vici", log)
 

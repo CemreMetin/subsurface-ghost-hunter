@@ -28,6 +28,7 @@ PATCH_HALF_M = 750.0
 PATCH_PX = 64
 # Wider than the ring plus the patch half-width, so every candidate inside the bbox has full context.
 BBOX_PAD_M = 800.0
+DOME_M = 300.0
 
 Bbox = Tuple[float, float, float, float]
 
@@ -46,32 +47,36 @@ def tile_url(lat_i: int, lon_i: int) -> str:
     return DEM_URL.format(tile=tile_name(lat_i, lon_i))
 
 
-def fetch_tile(lat_i: int, lon_i: int, cache_dir: Path = DEM_CACHE) -> Optional[Path]:
-    """Cached path of one 1x1 degree tile, or None where GLO-30 has no tile (open sea)."""
-    cache_dir = Path(cache_dir)
-    path = cache_dir / f"{tile_name(lat_i, lon_i)}.tif"
+def cached_download(url: str, path: Path) -> Optional[Path]:
+    """Download url to path once; None (remembered) where the public bucket has no such key."""
+    path = Path(path)
     missing = path.with_suffix(".missing")
     if path.exists():
         return path
     if missing.exists():
         return None
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        resp = requests.get(tile_url(lat_i, lon_i), headers={"User-Agent": USER_AGENT}, stream=True, timeout=120)
+        resp = requests.get(url, headers={"User-Agent": USER_AGENT}, stream=True, timeout=120)
     except requests.RequestException as err:
-        raise DemError(f"DEM download failed ({err.__class__.__name__})") from None
-    # The public bucket answers 403 (not 404) for keys that do not exist.
+        raise DemError(f"tile download failed ({err.__class__.__name__})") from None
+    # Public S3 buckets answer 403 (not 404) for keys that do not exist, e.g. open sea.
     if resp.status_code in (403, 404):
         missing.touch()
         return None
     if not resp.ok:
-        raise DemError(f"DEM download failed (HTTP {resp.status_code})")
+        raise DemError(f"tile download failed (HTTP {resp.status_code})")
     part = path.with_suffix(".part")
     with open(part, "wb") as fh:
         for chunk in resp.iter_content(1 << 20):
             fh.write(chunk)
     part.replace(path)
     return path
+
+
+def fetch_tile(lat_i: int, lon_i: int, cache_dir: Path = DEM_CACHE) -> Optional[Path]:
+    """Cached path of one 1x1 degree GLO-30 tile, or None where there is none (open sea)."""
+    return cached_download(tile_url(lat_i, lon_i), Path(cache_dir) / f"{tile_name(lat_i, lon_i)}.tif")
 
 
 def pad_bbox(bbox: Bbox, pad_m: float) -> Bbox:
@@ -117,6 +122,32 @@ def _window(arr: np.ndarray, r: int, c: int, hy: int, hx: int) -> np.ndarray:
     return out
 
 
+def dome_geometry(relief: np.ndarray, height: float, dx: float, dy: float) -> Tuple[int, float, float]:
+    """
+    Shape of the dome around the window centre (relief = DEM - plain, centred on the peak, r <= 300 m):
+    (dome_px, elongation, fill_ratio). The dome is the connected component of relief >= max(1.5 m,
+    0.35 x height) holding the peak. Pylons and single trees are 1-4 px, canal banks and road
+    embankments are long and thin, sharp spikes leave most of the core near the plain.
+    """
+    cy, cx = relief.shape[0] // 2, relief.shape[1] // 2
+    yy, xx = np.mgrid[0 : relief.shape[0], 0 : relief.shape[1]]
+    d = np.hypot((xx - cx) * dx, (yy - cy) * dy)
+    above = (np.nan_to_num(relief, nan=-np.inf) >= max(1.5, 0.35 * height)) & (d <= DOME_M)
+    _, labels = cv2.connectedComponents(above.astype(np.uint8), connectivity=8)
+    dome = (labels == labels[cy, cx]) & above
+    n = int(dome.sum())
+    if n >= 3:
+        # Metric coordinates: GLO-30 pixels are ~24 x 31 m at 38 N, so pixel space would stretch every dome.
+        pts = np.stack([xx[dome] * dx, yy[dome] * dy])
+        lam = np.sort(np.linalg.eigvalsh(np.cov(pts)))
+        elongation = float(math.sqrt(lam[1] / max(lam[0], 1e-9)))
+    else:
+        elongation = float("nan")  # undefined for 1-2 px; dome_px rejects those
+    core_relief = relief[(d <= CORE_M) & np.isfinite(relief)]
+    fill = float(np.median(core_relief) / height) if core_relief.size and height > 0 else 0.0
+    return n, elongation, fill
+
+
 def find_mounds_in_array(
     dem: np.ndarray,
     transform: rasterio.Affine,
@@ -127,6 +158,9 @@ def find_mounds_in_array(
     max_slope_deg: float = 17.0,
     min_sep_m: float = 450.0,
     top_n: Optional[int] = 60,
+    min_dome_px: int = 6,
+    max_elongation: float = 2.5,
+    min_fill_ratio: float = 0.08,
 ) -> List[Dict]:
     """Isolated plain mounds in a geographic (EPSG:4326) DEM array, strongest prominence first."""
     dem = dem.astype(np.float64)
@@ -155,6 +189,7 @@ def find_mounds_in_array(
     ry, rx = (s // 2 for s in ring.shape)
     cy, cx = (s // 2 for s in core.shape)
     py, px = math.ceil(PATCH_HALF_M / dy), math.ceil(PATCH_HALF_M / dx)
+    gy_, gx_ = math.ceil(DOME_M / dy), math.ceil(DOME_M / dx)
     found = []
     for r, c in zip(*np.nonzero(shortlist)):
         ring_vals = _window(dem, r, c, ry, rx)[ring]
@@ -170,10 +205,14 @@ def find_mounds_in_array(
         lon, lat = transform @ (c + 0.5, r + 0.5)
         if bbox is not None and not (bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]):
             continue
+        dome_px, elongation, fill = dome_geometry(_window(dem, r, c, gy_, gx_) - plain, height, dx, dy)
+        if dome_px < min_dome_px or elongation > max_elongation or fill < min_fill_ratio:
+            continue
         patch = cv2.resize((_window(dem, r, c, py, px) - plain).astype(np.float32), (PATCH_PX, PATCH_PX),
                            interpolation=cv2.INTER_LINEAR)
         found.append(dict(lat=float(lat), lon=float(lon), height_m=round(height, 2), plain_sd_m=round(plain_sd, 2),
                           prominence_z=round(height / max(plain_sd, 0.3), 2), max_slope_deg=round(core_slope, 1),
+                          dome_px=dome_px, elongation=round(elongation, 2), fill_ratio=round(fill, 3),
                           dem_patch=patch, _rc=(r, c)))
 
     found.sort(key=lambda m: -m["prominence_z"])
@@ -196,8 +235,13 @@ def find_plain_mounds(
     min_sep_m: float = 450.0,
     top_n: Optional[int] = 60,
     cache_dir: Path = DEM_CACHE,
+    min_dome_px: int = 6,
+    max_elongation: float = 2.5,
+    min_fill_ratio: float = 0.08,
 ) -> List[Dict]:
     """Download (once) the GLO-30 tiles under bbox and return isolated plain mounds inside it."""
     dem, transform = load_dem(pad_bbox(bbox, BBOX_PAD_M), cache_dir)
-    return find_mounds_in_array(dem, transform, bbox, min_height_m, max_height_m, max_plain_sd_m,
-                                max_slope_deg, min_sep_m, top_n)
+    return find_mounds_in_array(
+        dem, transform, bbox, min_height_m=min_height_m, max_height_m=max_height_m, max_plain_sd_m=max_plain_sd_m,
+        max_slope_deg=max_slope_deg, min_sep_m=min_sep_m, top_n=top_n, min_dome_px=min_dome_px,
+        max_elongation=max_elongation, min_fill_ratio=min_fill_ratio)

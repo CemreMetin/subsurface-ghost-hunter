@@ -33,23 +33,30 @@ from benchmarks.a3_real_sites import (
 )
 from benchmarks.injection_recovery import _load_dotenv
 from core.crypto import coord_hash, encrypt_coords, require_secret
-from pipeline.dem import CORE_M, RING_M, find_plain_mounds
+from pipeline.dem import CORE_M, RING_M, DemError, find_plain_mounds
 from pipeline.grid import parse_bbox
 from pipeline.inventory import fetch_inventory, match_inventory
+from pipeline.worldcover import landcover_fractions
 
 OUT_DIR = Path("data/v8_hunt")
 PX_M = TILE_KM * 1000.0 / TILE_PX
 YEARS_N = 5
 
-# Veto thresholds. The spec fixes the volcanic and persistence numbers; the overlap fractions,
-# brightness and radii are first guesses to calibrate on the first live run.
+# Veto thresholds, calibrated (V8.1) on 7 real mounds, 2 basalt hills and the 6 live false positives
+# of the first V8 run (factory roof, pylon, tree-lined canal, road bump) in the Nigde plain.
 INVENTORY_RADIUS_M = 450.0
+WC_BUILT_FRAC = 0.15         # WorldCover class 50 share of the 120 m core
+WC_TREE_FRAC = 0.20          # class 10
+WC_WATER_FRAC = 0.25         # classes 80, 90
+TOWER_RADIUS_M = 150.0       # OSM power=tower
 BUILT_CORE_FRAC = 0.10       # OSM buildings / settlement landuse covering the core
 BUILT_NDBI = 0.05
-BUILT_BRIGHTNESS = 0.28      # core median of mean(B02, B03, B04): roofs and concrete, not bare soil
+BUILT_BRIGHTNESS = 0.21      # core median of mean(B02, B03, B04)
 INFRA_CORE_FRAC = 0.05       # OSM main road crossing the core
 QUARRY_RADIUS_M = 300.0
-VOLCANO_RADIUS_M = 450.0
+VOLCANO_RADIUS_M = 1500.0    # satellite basalt knolls sit up to ~700 m from the mapped volcano
+TREE_NDMI_Z = 0.5
+TREE_BSI_Z = -0.5
 PEAK_RADIUS_M = 150.0        # reported only: a named OSM peak may itself be a mound
 VOLC_HEIGHT_M = 22.0
 VOLC_VIS_Z = -1.5
@@ -61,6 +68,7 @@ MAIN_ROADS = {"motorway", "trunk", "primary", "motorway_link", "trunk_link", "pr
 
 CSV_FIELDS = [
     "hash_id", "encrypted_coords", "height_m", "plain_sd_m", "prominence_z", "max_slope_deg",
+    "dome_px", "elongation", "fill_ratio", "wc_built", "wc_tree", "wc_rural",
     "inventory_name", "inventory_source", "inventory_dist_m", "kulturenvanteri_id", "osm_peak",
     "years", "ndmi_z", "ndmi_net", "bsi_z", "bsi_net", "vis_z", "ndbi_core", "bright_core", "tcb_z", "tcw_z",
     "persistence", "settlement_frac", "infra_frac", "status",
@@ -160,22 +168,45 @@ def _rgb(raw: np.ndarray, bands: int) -> List[np.ndarray]:
     return [raw[:, 0], raw[:, 1], raw[:, 2]]
 
 
-def run_mound_vetos(m: Dict, bands12: bool = False) -> Tuple[bool, str]:
-    """First veto that fires, in funnel order, or (True, "PASSED")."""
+def zero_pu_vetos(m: Dict) -> Optional[str]:
+    """Vetos that need no Sentinel-2: inventory, WorldCover, OSM points and DEM height. None = clean."""
     if m.get("inventory"):
-        return False, "KNOWN_INVENTORY"
+        return "KNOWN_INVENTORY"
+    if m.get("wc_built", 0.0) >= WC_BUILT_FRAC:
+        return "BUILT_WC"
+    if m.get("wc_tree", 0.0) >= WC_TREE_FRAC:
+        return "TREE_WC"
+    if m.get("wc_water", 0.0) >= WC_WATER_FRAC:
+        return "WATER_WC"
+    if m.get("quarry"):
+        return "QUARRY"
+    if m.get("tower"):
+        return "OSM_INFRA"
+    if m["height_m"] > VOLC_HEIGHT_M or m.get("volcano"):
+        return "VOLCANIC_ROCK"
+    return None
+
+
+def run_mound_vetos(m: Dict, bands12: bool = False) -> Tuple[bool, str]:
+    """First veto that fires, in funnel order (0-PU ones first), or (True, "PASSED")."""
+    veto = zero_pu_vetos(m)
+    if veto:
+        return False, veto
     if m.get("settlement_frac", 0.0) > BUILT_CORE_FRAC or (
         m.get("ndbi_core", -1.0) > BUILT_NDBI and m.get("bright_core", 0.0) > BUILT_BRIGHTNESS
     ):
         return False, "BUILT_UP"
-    if m.get("quarry"):
-        return False, "QUARRY"
     if m.get("infra_frac", 0.0) > INFRA_CORE_FRAC:
         return False, "OSM_INFRA"
     tc_rock = bands12 and m.get("tcb_z", 0.0) < VOLC_TCB_Z and m.get("tcw_z", 0.0) > VOLC_TCW_Z
-    if (m["height_m"] > VOLC_HEIGHT_M or m.get("volcano") or tc_rock
-            or (m.get("vis_z", 0.0) < VOLC_VIS_Z and m["max_slope_deg"] > VOLC_SLOPE_DEG)):
+    if tc_rock or (m.get("vis_z", 0.0) < VOLC_VIS_Z and m["max_slope_deg"] > VOLC_SLOPE_DEG):
         return False, "VOLCANIC_ROCK"
+    ndmi_z, bsi_z = m.get("ndmi_z", float("nan")), m.get("bsi_z", float("nan"))
+    if ndmi_z > TREE_NDMI_Z and bsi_z < TREE_BSI_Z:
+        return False, "TREE_CANOPY"
+    # Every validated mound has a drier, barer core than its plain; canal banks and green edges do not.
+    if not (ndmi_z < 0 and bsi_z > 0):
+        return False, "NOT_DRY_CORE"
     if m.get("persistence", 0.0) < MIN_PERSISTENCE:
         return False, "EPHEMERAL"
     return True, "PASSED"
@@ -332,7 +363,7 @@ def run_full(mounds: List[Dict], args, out_dir: Path) -> None:
     from pipeline.cdse import CdseApiError, CdseAuth
     from pipeline.osm import fetch_osm_ways
 
-    unlisted = [m for m in mounds if not m.get("inventory")]
+    unlisted = [m for m in mounds if m["status"] == "UNLISTED"]  # clean after the 0-PU vetos
     todo, skipped = unlisted[: args.max_s2], unlisted[args.max_s2 :]
     for m in skipped:
         m["status"] = "NOT_CHECKED"
@@ -387,6 +418,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--stage", choices=("dem", "full"), default="dem")
     p.add_argument("--bbox", default="", help="min_lon,min_lat,max_lon,max_lat (default: TARGET_BBOX from .env)")
     p.add_argument("--top-n", type=int, default=60)
+    p.add_argument("--min-height", type=float, default=3.5)
+    p.add_argument("--max-height", type=float, default=25.0)
+    p.add_argument("--max-plain-sd", type=float, default=3.0)
+    p.add_argument("--max-slope", type=float, default=18.5)
+    p.add_argument("--min-dome-px", type=int, default=6)
+    p.add_argument("--max-elongation", type=float, default=2.5)
     p.add_argument("--max-s2", type=int, default=25, help="UNLISTED candidates sent to Sentinel-2")
     p.add_argument("--max-pu", type=float, default=1500.0, help="stop fetching once this many PU are spent")
     p.add_argument("--bands", type=int, choices=(7, 12), default=7)
@@ -400,7 +437,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     salt = require_secret(os.environ.get("IGNORE_SALT", "").strip() or secret, "IGNORE_SALT")
     out_dir = Path(args.out_dir)
 
-    every = find_plain_mounds(bbox, top_n=None)
+    every = find_plain_mounds(bbox, min_height_m=args.min_height, max_height_m=args.max_height,
+                              max_plain_sd_m=args.max_plain_sd, max_slope_deg=args.max_slope, top_n=None,
+                              min_dome_px=args.min_dome_px, max_elongation=args.max_elongation)
     mounds = every[: args.top_n]
     sites, _ = fetch_inventory(bbox)
     known = [s for s in sites if s.get("kind") == "site"]
@@ -411,19 +450,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         m["quarry"] = match_inventory(m["lat"], m["lon"], sites, QUARRY_RADIUS_M, kinds=("quarry",))
         m["volcano"] = match_inventory(m["lat"], m["lon"], sites, VOLCANO_RADIUS_M, kinds=("volcano",))
         m["peak"] = match_inventory(m["lat"], m["lon"], sites, PEAK_RADIUS_M, kinds=("peak",))
-        m["status"] = "KNOWN_INVENTORY" if m["inventory"] else "UNLISTED"
+        m["tower"] = match_inventory(m["lat"], m["lon"], sites, TOWER_RADIUS_M, kinds=("tower",))
+        if not m["inventory"]:
+            try:
+                wc = landcover_fractions(m["lat"], m["lon"], CORE_M)
+            except DemError as err:
+                print(f"{m['hash_id']}: WorldCover unavailable ({err}); land-cover vetos skipped.")
+                wc = {}
+            m.update(wc_built=wc.get("built_frac"), wc_tree=wc.get("tree_frac"),
+                     wc_water=wc.get("water_frac"), wc_rural=wc.get("rural_frac"))
+        m["status"] = zero_pu_vetos(m) or "UNLISTED"
 
     refound = sum(any(match_inventory(m["lat"], m["lon"], [s], INVENTORY_RADIUS_M) for m in mounds) for s in known)
-    n_known = sum(1 for m in mounds if m["inventory"])
+    counts: Dict[str, int] = {}
+    for m in mounds:
+        counts[m["status"]] = counts.get(m["status"], 0) + 1
     print(f"DEM: {len(every)} plain mounds in bbox, top {len(mounds)} kept.")
     print(f"Positive control: {refound} of {len(known)} inventory site records re-found blind "
           f"(sources overlap, so records can double-count one site).")
-    print(f"Candidates: {n_known} KNOWN_INVENTORY, {len(mounds) - n_known} UNLISTED.")
+    print(f"Candidates: {counts.get('KNOWN_INVENTORY', 0)} KNOWN_INVENTORY, {counts.get('UNLISTED', 0)} clean UNLISTED.")
+    print("0-PU funnel: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     for m in mounds:
         where = f"  {m['lat']:.5f}, {m['lon']:.5f}" if args.show_local else ""
         inv = (m["inventory"] or {}).get("name", "")
         print(f"  {m['hash_id']}  h={m['height_m']:5.1f}m  sd={m['plain_sd_m']:4.2f}m  z={m['prominence_z']:5.1f}  "
-              f"slope={m['max_slope_deg']:4.1f}  {m['status']}{' (' + inv + ')' if inv else ''}{where}")
+              f"slope={m['max_slope_deg']:4.1f}  dome={m.get('dome_px', 0):3d}px  {m['status']}{' (' + inv + ')' if inv else ''}{where}")
 
     if args.stage == "full":
         run_full(mounds, args, out_dir)

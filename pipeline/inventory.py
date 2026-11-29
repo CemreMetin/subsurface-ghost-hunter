@@ -2,7 +2,7 @@
 0-PU check of DEM candidates against open archaeological inventories (Wikidata, OSM, Vici.org).
 
 Records: {name, lat, lon, source, kind, kulturenvanteri_id}. kind is "site" (a known archaeological
-place), "peak", "volcano", "quarry" or "industrial". Only sources that answered are cached, so a
+place), "peak", "volcano", "quarry", "industrial" or "tower" (power pylon). Only sources that answered are cached, so a
 source that timed out is retried on the next run. Log lines never contain coordinates.
 """
 import json
@@ -16,6 +16,8 @@ import requests
 from pipeline.osm import USER_AGENT, overpass_elements
 
 INVENTORY_CACHE = Path("data/inventory_cache.json")
+# Part of the cache key: bump it whenever a query asks for new tags, so old entries are not reused.
+CACHE_VERSION = "v2"
 WIKIDATA_URL = "https://query.wikidata.org/sparql"
 VICI_URL = "https://vici.org/data.php"
 SITE_TYPES = ("Q839954", "Q575759", "Q15661340", "Q34023")  # archaeological site, tell, ancient city, tumulus
@@ -80,6 +82,8 @@ def _osm_kind(tags: Dict) -> Optional[str]:
         return "site" if MOUND_NAME.search(tags.get("name", "")) else "peak"
     if landuse in ("quarry", "industrial"):
         return landuse
+    if tags.get("power") == "tower":
+        return "tower"
     return None
 
 
@@ -90,6 +94,7 @@ def fetch_osm_inventory(bbox: Bbox, timeout_s: int = 60) -> Tuple[Optional[List[
         f"[out:json][timeout:{timeout_s}];("
         f'nwr["historic"="archaeological_site"]({box});nwr["archaeological_site"]({box});'
         f'nwr["natural"~"^(peak|volcano)$"]({box});nwr["landuse"~"^(quarry|industrial)$"]({box});'
+        f'node["power"="tower"]({box});'
         ");out center tags;"
     )
     elements, status = overpass_elements(query, timeout_s)
@@ -134,7 +139,7 @@ def fetch_inventory(bbox: Bbox, cache_path: Path = INVENTORY_CACHE) -> Tuple[Lis
     """All inventory records in bbox from every source that answers; (records, {source: status})."""
     cache_path = Path(cache_path)
     cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
-    key = ",".join(f"{v:.4f}" for v in bbox)
+    key = ",".join(f"{v:.4f}" for v in bbox) + f"|{CACHE_VERSION}"
     entry = cache.setdefault(key, {})
     statuses = {}
     for name, fetch in FETCHERS.items():
