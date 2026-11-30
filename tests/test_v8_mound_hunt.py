@@ -240,7 +240,7 @@ class TestEndToEnd(unittest.TestCase):
             ui.on_key(mock.Mock(key="c"))
         self.assertEqual(browser.call_args_list[0].args[0],
                          f"https://kulturenvanteri.com/harita/#15/{LAT:.5f}/{LON:.5f}")
-        self.assertEqual(browser.call_args_list[1].args[0], "https://corona.cast.uark.edu/atlas")
+        self.assertEqual(browser.call_args_list[1].args[0], triage.corona_url(LAT, LON))
         with contextlib.redirect_stdout(io.StringIO()):
             ui.record_decision("verified")
             ui.save_decisions()

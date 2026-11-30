@@ -54,6 +54,28 @@ class TestDemMounds(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_detrend_finds_tell_on_tilted_fan(self) -> None:
+        h, w = 160, 160
+        tf = from_origin(LON0, LAT0, ARCSEC, ARCSEC)
+        dx = ARCSEC * dem.M_PER_DEG * math.cos(math.radians(LAT0 - h * ARCSEC / 2))
+        dy = ARCSEC * dem.M_PER_DEG
+        yy, xx = np.mgrid[0:h, 0:w]
+        xm, ym = xx * dx, yy * dy
+        rng = np.random.default_rng(1)
+        z = 1000.0 + 0.03 * xm + rng.normal(0.0, 0.3, (h, w))  # 3% fan slope: raw ring SD ~7 m
+        z += 6.0 * np.exp(-0.5 * (np.hypot(xm - 80 * dx, ym - 80 * dy) / 60.0) ** 2)
+        z = z.astype(np.float32)
+        tlat, tlon = _latlon(tf, (80, 80))
+
+        def near(ms):
+            return [m for m in ms if math.hypot((m["lat"] - tlat) * dem.M_PER_DEG, (m["lon"] - tlon) * dx / ARCSEC) < 90]
+
+        self.assertFalse(near(find_mounds_in_array(z, tf)))
+        found = near(find_mounds_in_array(z, tf, detrend=True))
+        self.assertTrue(found)
+        self.assertLess(found[0]["plain_sd_m"], 1.0)
+        self.assertGreater(found[0]["height_m"], 4.0)
+
     def test_tile_names_follow_glo30_convention(self) -> None:
         self.assertEqual(tile_name(38, 34), "N38_00_E034_00")
         self.assertEqual(tile_name(-1, -71), "S01_00_W071_00")

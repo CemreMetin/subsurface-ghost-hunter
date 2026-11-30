@@ -148,6 +148,28 @@ def dome_geometry(relief: np.ndarray, height: float, dx: float, dy: float) -> Tu
     return n, elongation, fill
 
 
+def _ring_plane(win: np.ndarray, ring: np.ndarray, dx: float, dy: float) -> Tuple[float, float, float, float]:
+    """Least-squares plane z = c + a*x + b*y over the ring (x, y in metres from the centre) ->
+    (value at centre, a, b, SD of the residuals)."""
+    h, w = win.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    x, y = (xx - w // 2) * dx, (yy - h // 2) * dy
+    m = ring & np.isfinite(win)
+    A = np.stack([np.ones(m.sum()), x[m], y[m]], axis=1)
+    coef, *_ = np.linalg.lstsq(A, win[m], rcond=None)
+    resid = win[m] - A @ coef
+    return float(coef[0]), float(coef[1]), float(coef[2]), float(np.std(resid))
+
+
+def _plane_surface(plane, shape, dx: float, dy: float, plain: float):
+    """Plane over a window centred like _window, or the flat plain level when not detrending."""
+    if plane is None:
+        return plain
+    h, w = shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    return plane[0] + plane[1] * (xx - w // 2) * dx + plane[2] * (yy - h // 2) * dy
+
+
 def find_mounds_in_array(
     dem: np.ndarray,
     transform: rasterio.Affine,
@@ -161,6 +183,7 @@ def find_mounds_in_array(
     min_dome_px: int = 6,
     max_elongation: float = 2.5,
     min_fill_ratio: float = 0.08,
+    detrend: bool = False,
 ) -> List[Dict]:
     """Isolated plain mounds in a geographic (EPSG:4326) DEM array, strongest prominence first."""
     dem = dem.astype(np.float64)
@@ -184,7 +207,8 @@ def find_mounds_in_array(
     ring_sd_approx = np.sqrt(np.maximum(ring_sq - ring_mean**2, 0.0))
     relief_approx = centred - ring_mean
     shortlist = peaks & (relief_approx >= 0.5 * min_height_m) & (relief_approx <= 1.5 * max_height_m)
-    shortlist &= ring_sd_approx <= 1.5 * max_plain_sd_m
+    if not detrend:  # on a tilted fan the raw ring SD is the slope, not roughness
+        shortlist &= ring_sd_approx <= 1.5 * max_plain_sd_m
 
     ry, rx = (s // 2 for s in ring.shape)
     cy, cx = (s // 2 for s in core.shape)
@@ -192,12 +216,18 @@ def find_mounds_in_array(
     gy_, gx_ = math.ceil(DOME_M / dy), math.ceil(DOME_M / dx)
     found = []
     for r, c in zip(*np.nonzero(shortlist)):
-        ring_vals = _window(dem, r, c, ry, rx)[ring]
+        ring_win = _window(dem, r, c, ry, rx)
+        ring_vals = ring_win[ring]
         if np.isnan(ring_vals).mean() > 0.1:
             continue
-        ring_vals = ring_vals[np.isfinite(ring_vals)]
-        plain = float(np.median(ring_vals))
-        plain_sd = float(np.std(ring_vals))
+        plane = None
+        if detrend:
+            plane = _ring_plane(ring_win, ring, dx, dy)
+            plain, plain_sd = plane[0], plane[3]
+        else:
+            ring_vals = ring_vals[np.isfinite(ring_vals)]
+            plain = float(np.median(ring_vals))
+            plain_sd = float(np.std(ring_vals))
         height = float(dem[r, c] - plain)
         core_slope = float(np.nanmax(_window(slope, r, c, cy, cx)[core]))
         if not (min_height_m <= height <= max_height_m and plain_sd <= max_plain_sd_m and core_slope <= max_slope_deg):
@@ -205,7 +235,8 @@ def find_mounds_in_array(
         lon, lat = transform @ (c + 0.5, r + 0.5)
         if bbox is not None and not (bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]):
             continue
-        dome_px, elongation, fill = dome_geometry(_window(dem, r, c, gy_, gx_) - plain, height, dx, dy)
+        dome_win = _window(dem, r, c, gy_, gx_)
+        dome_px, elongation, fill = dome_geometry(dome_win - _plane_surface(plane, dome_win.shape, dx, dy, plain), height, dx, dy)
         if dome_px < min_dome_px or elongation > max_elongation or fill < min_fill_ratio:
             continue
         patch = cv2.resize((_window(dem, r, c, py, px) - plain).astype(np.float32), (PATCH_PX, PATCH_PX),
@@ -238,10 +269,11 @@ def find_plain_mounds(
     min_dome_px: int = 6,
     max_elongation: float = 2.5,
     min_fill_ratio: float = 0.08,
+    detrend: bool = False,
 ) -> List[Dict]:
     """Download (once) the GLO-30 tiles under bbox and return isolated plain mounds inside it."""
     dem, transform = load_dem(pad_bbox(bbox, BBOX_PAD_M), cache_dir)
     return find_mounds_in_array(
         dem, transform, bbox, min_height_m=min_height_m, max_height_m=max_height_m, max_plain_sd_m=max_plain_sd_m,
         max_slope_deg=max_slope_deg, min_sep_m=min_sep_m, top_n=top_n, min_dome_px=min_dome_px,
-        max_elongation=max_elongation, min_fill_ratio=min_fill_ratio)
+        max_elongation=max_elongation, min_fill_ratio=min_fill_ratio, detrend=detrend)

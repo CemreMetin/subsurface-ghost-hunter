@@ -1,4 +1,5 @@
 import glob
+import math
 import os
 import sys
 import webbrowser
@@ -21,6 +22,14 @@ plt.rcParams["keymap.back"] = []  # 'c' (and 'left', which is Undo here)
 
 KULTURENVANTERI_URL = "https://kulturenvanteri.com/harita/#15/{lat:.5f}/{lon:.5f}"
 CORONA_URL = "https://corona.cast.uark.edu/atlas"
+
+
+def corona_url(lat: float, lon: float, zoom: int = 15) -> str:
+    """The atlas map reads #center=x,y&zoom=z in Web Mercator metres (EPSG:900913)."""
+    r = 6378137.0
+    x = r * math.radians(lon)
+    y = r * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+    return f"{CORONA_URL}#center={round(x)},{round(y)}&zoom={zoom}"
 
 
 def _load_local_env(env_path: str = ".env") -> None:
@@ -233,8 +242,8 @@ class GhostTriageUI:
         lat, lon = self._current_coords()
         if lat is None:
             return
-        webbrowser.open(CORONA_URL)
-        print(f"Opened CORONA Atlas; search for: {lat:.5f}, {lon:.5f}")
+        webbrowser.open(corona_url(lat, lon))
+        print(f"Opened CORONA Atlas at {lat:.5f}, {lon:.5f}")
 
     def open_google_maps(self):
         lat, lon = self._current_coords()
