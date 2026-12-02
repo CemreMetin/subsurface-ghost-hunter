@@ -22,3 +22,19 @@
 - `triage.py`: HUD 9.5 pt two balanced lines; shortcut line moved above the buttons.
 - Tests: 54 -> 61, offline. Pushed to origin/main.
 - Next: re-run `--stage dem` (0 PU, inventory re-fetched once for towers) and compare the clean UNLISTED count.
+
+## 2026-12-02 — Antigravity — GÖKTÜRK-2 2.5 m Pilot (S7) + 1968 CORONA + Itiner-e 2025 Roman Roads
+
+- New: `pipeline/gokturk.py` (exact rotated KML polygon matching, lazy LZMA zip extraction, 2.5 m R/G/B/NIR chip &
+  index reader, 1968 CORONA GeoTIFF chip reader), `benchmarks/s7_gokturk.py` (pre-registered Experiment S7 pilot),
+  `pipeline/roads.py` (Itiner-e 2025 EPSG:3395→WGS84 clipper, non-vetoing Roman road distance + lost station windows:
+  Scolla, Tracias, Caena, Salaberina).
+- Tests: 75 -> 81 offline tests (`tests/test_gokturk.py`, `tests/test_roads.py`).
+- S7 Result (logged in `journal/research/results_ledger.md`): single-date 2.5 m GÖKTÜRK-2 scalar scores (NDVI / HP
+  texture) scored at chance (`AUC 0.51–0.53`, RED for automated scoring due to single-season crop noise, missing SWIR,
+  and arid-steppe green-ring sign flip on Kızıl Höyük `−3.83`), but visually (`s7_gokturk_pilot_gallery.png`) 2.5 m
+  GÖKTÜRK-2 + 1968 CORONA is a major triage upgrade.
+- Itiner-e 2025: downloaded & clipped 417 Central Anatolia Roman road segments to `data/roads_cache/anatolia_itinere.geojson`
+  (gitignored); all 8 covered rural sites sit within 0.12–4.48 km of a Main Roman Road (`Kınık Höyük` 0.12 km, `Tracias` window).
+- Next: optionally wire local GÖKTÜRK-2 2.5 m + CORONA chip & Itiner-e road distance into `triage.py` HUD, and remove
+  `top_n = 60` DEM cap (Plan v3 Step 2).

@@ -389,3 +389,49 @@ için (iki DEM'in kesişimi) kullanmak ayrı bir deney olarak ön kayıtla test 
 | Niğde 7 bölge | 5 | 118 → 39 | 1 → 1 |
 **Karar: RED** (B < A). Kesişim sahte adayları azaltıyor ama bütçe zaten çoğu hücrede bağlayıcı değil; kaybedilen
 höyükler, kazanılan bütçe alanından fazla. FABDEM üretimde kullanılmayacak.
+
+---
+
+## 2026-12-02 — Deney S7 (Pilot): GÖKTÜRK-2 2.5 m (NDVI + 2.5 m Doku) Sinyal Testi — ÖN KAYIT
+
+**Soru:** GÖKTÜRK-2 L3B 2.5 m (4 bant: R, G, B, NIR; 0 PU, e-Devlet ücretsiz) görüntüleri, Niğde'deki bilinen arkeolojik
+yerleri (özellikle 30 m DEM'in kaçırdığı kazılmamış höyükleri ve gömülü Roma kenti Faustinopolis'i) eşleşmiş tarım arka
+planından ayırıyor mu? 2.5 m yerel doku (High-Pass) tek başına veya 2.5 m NDVI ile birleşince ek bilgi veriyor mu?
+
+**Veri:** Yerel GÖKTÜRK-2 L3B paketi (15 sahne, kış ayları Aralık–Şubat hariç, bulut ≤ %15), gerçek dönük KML poligonu
+ve geçerli piksel kontrolü (`pipeline/gokturk.py`, bant sırası deneysel doğrulandı: R, G, B, NIR).
+
+**Pozitifler (kapsama içi kırsal yerler, WorldCover yapı < 0.25):**
+- Kazılmamış höyük alt kümesi (n=4): Bekçitepe Höyük, Kızıl Höyük (30 m DEM'in kaçırdığı 5.4 m), Tepebağları Höyük, Yazıhöyük.
+- Ek kırsal kontrol yerleri (n=4): Kınık Höyük, Köşk Höyük, Zeyve Höyük, Faustinopolis (gömülü Roma kenti).
+- Toplam pilot pozitif: n=8 (örneklem küçük olduğu için pilot etiketli; hem n=8 hem kazılmamış n=4 ayrı raporlanır).
+
+**Arka plan (negatif):** Her pozitifin 2–5 km çevresinde, aynı GÖKTÜRK-2 sahnesinin gerçek poligonu içinde, WorldCover
+tarım/otlak ≥ 0.6 ve yapı < 0.2, herhangi bir envanter kaydına ≥ 1.5 km uzaklıkta 3 rastgele nokta (tohum 2863, n=24).
+
+**Skorlar (önceden tanımlı yön, çekirdek r ≤ 100 m, halka 250–600 m, medyan/MAD `ring_z`):**
+- `S7a (NDVI)`: `-ring_z(NDVI)` (höyük/duvar = daha seyrek bitki / kuru = pozitif)
+- `S7b (Doku)`: `+ring_z(HP_TEX)` (2.5 m yerel yüksek-geçiş doku enerjisi = sürülmüş tekdüze tarladan yüksek = pozitif)
+- `S7c (Birleşik)`: `(S7a + S7b) / 2`
+
+**Karar kuralı:** Pilot **umut verici** sayılır: tüm kırsal sette (n=8) AUC ≥ 0.75 VE kazılmamış alt kümede (n=4) AUC ≥ 0.70.
+Değilse otomatik skorlayıcı olarak **red/belirsiz** kaydedilir ve GÖKTÜRK-2 yalnızca triage'da 2.5 m görsel doğrulama
+katmanı (CORONA 1968 ile yan yana) olarak kullanılır.
+
+### Deney S7 (Pilot): SONUÇ (8 kırsal pozitif [4 kazılmamış] vs 24 eşleşmiş tarım arka planı; 0 PU)
+| Skor | Tümü (n=8 vs 24) AUC [%95 GA] | R@FPR5 | Kazılmamış (n=4) AUC [%95 GA] | R@FPR5 |
+|---|---|---:|---|---:|
+| S7a (2.5 m −NDVI) | 0.526 [0.276, 0.766] | 0.12 | 0.479 [0.167, 0.802] | 0.00 |
+| S7b (2.5 m HP Doku) | 0.469 [0.203, 0.740] | 0.12 | 0.510 [0.187, 0.792] | 0.00 |
+| S7c (Birleşik) | 0.513 [0.276, 0.742] | 0.00 | 0.464 [0.156, 0.750] | 0.00 |
+
+**Karar (ön kayıt kuralına göre): RED (otomatik skorlayıcı olarak).** Tek tarihli 2.5 m GÖKTÜRK-2 skoru şans düzeyinde (~0.51).
+
+**Fiziksel teşhis (görsel galeri `journal/personal/s7_gokturk_pilot_gallery.png`):**
+1. **Tek-tarih fenoloji gürültüsü + SWIR eksikliği:** Tek bir Temmuz/Ekim karesinde rastgele sürülmüş/hasat edilmiş tarla
+   parselleri de höyük kadar güçlü NDVI/doku kontrastı veriyor; GÖKTÜRK-2'de SWIR bandı (BSI/NDMI) yok.
+2. **Kurak bozkırda işaret terslenmesi:** Kızıl Höyük (30 m DEM'in kaçırdığı 5.4 m düz ova höyüğü) 2.5 m görüntüde
+   **kusursuz dairesel halka** olarak parlıyor, ancak kurak bozkırın ortasında nem tuttuğu için daha yeşil → `S7a(NDVI) = −3.83`.
+3. **Operasyonel sonuç:** GÖKTÜRK-2 otomatik aday üretimi/skorlamasında **kullanılmayacak**; ancak 2.5 m görsel netliği
+   (Kınık, Kızıl, Tepebağları, Faustinopolis) 10 m Sentinel-2'nin çok ötesinde olduğu için **triage'da 1968 CORONA ile
+   yan yana 0-PU görsel doğrulama katmanı** olarak kullanılacak.

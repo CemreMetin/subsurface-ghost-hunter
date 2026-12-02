@@ -69,11 +69,25 @@ In live calibration, this 0-PU prefilter eliminated real-world false positives (
 
 ---
 
+## The 10 m / 30 m Resolution Wall & Local 2.5 m Mode (`S1`–`S7`)
+
+Before automating blindly, I pre-registered **7 offline & 0-PU experiments (`S1`–`S7`)** in [`journal/research/results_ledger.md`](journal/research/results_ledger.md) — measuring what global open satellites can *actually* do on real Anatolian farmland:
+
+- **What works in the cloud (0-PU open data):** Copernicus GLO-30 DEM + ESA WorldCover + `August 1 – September 30` Sentinel-2 medians (AWS `sentinel-cogs`, `AUC 0.745` on matched mounds) + **Itiner-e 2025 Roman Roads** (`pipeline/roads.py`, non-vetoing priority & lost-station corridor windows).
+- **Where global cloud data hits a physical ceiling:** 30 m DEM tops out at `~41–44%` known-mound recall (missing `<3.5 m` ploughed mounds and flat buried Roman sites); 10 m Sentinel-2 optical-only scanning fails base-rate area sweeps (`0/15` in `S2`); single-date 2.5 m automated scoring fails on single-season crop noise (`AUC 0.51` in `S7`).
+
+**The takeaway — Two-Tier Architecture:**
+1. **Cloud Baseline (this GitHub repo):** Runs automatically at zero cost on global open data as a reproducible reference pipeline and field guide.
+2. **Local 2.5 m Discovery Mode (where the real Sunday hunt happens):** Global 10 m / 30 m satellites cannot resolve buried walls or faint ploughed mounds. To go deeper locally, pair this repo with **your country's open 2.5 m national satellite imagery** (e.g., **GÖKTÜRK-2 L3B 2.5 m R/G/B/NIR** in Türkiye via e-Devlet) + **1968 CORONA KH-4B (~2 m)** GeoTIFFs via `pipeline/gokturk.py` (exact rotated KML polygon matching) and **Itiner-e 2025** Roman road corridors (`pipeline/roads.py`). *(A dedicated Local 2.5 m Hunt Guide is coming next as the local scanner finishes calibration.)*
+
+---
+
 ## Field Journal (Real Bugs & Calibration)
 
 I document every Sunday's real results — including failures, naive assumptions, and calibration fixes — under [`journal/`](journal/week01_calibration.md):
 - **[Week 1 — The "125m Stadium Trap" & V1 → V4 Calibration](journal/week01_calibration.md):** First 96 km² Niğde sweep, why V1 found 0 villas, how `run_log.csv` exposed a 70m RGB dilation blanket (`67/70` windows vetoed), and the V4 overhaul (10m-only NDVI geometry, `BICUBIC` upsampling, and cadastral grid suppression).
 - **[Week 1 (Part II) — The Humbling Benchmark & Scientific Pivot](journal/week01_part2_scientific_pivot.md):** Why I killed the Landsat/CNN hype, how my NASA TESS-style Injection-Recovery benchmark (`benchmarks/injection_recovery.py`) caught V5 collapsing from `100%` to `0–12%` on realistic farmland, and the 148-reference Central Anatolian literature review shaping V6.
+- **[Week 1 (Part IV) — Decision Log & Pre-Registered Experiments (`S1`–`S7`)](journal/week01_part4_decision_log.md):** 32 engineering & scientific decisions, the LLM blind test, the 30 m DEM ceiling, and the full append-only [Results Ledger](journal/research/results_ledger.md).
 
 ---
 
@@ -122,7 +136,7 @@ python triage.py
 PYTHONPATH=. python -m unittest discover -s tests -v
 PYTHONPATH=. python -m benchmarks.injection_recovery --mode synthetic --save-fig
 ```
-The offline suite (**61 tests, zero network calls** — any accidental network call fails the test) checks the pipeline against synthetic 5-year scenarios: a buried rectangular foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid, mapped highways, settlements, and a road visible in RGB (all vetoed), and a single-year tractor track (erased). It also covers corridor polyline tiling, CDSE and Overpass error handling, paleochannel/spring extraction, coordinate encryption, the Injection-Recovery benchmark, and the V8.1 DEM / inventory / WorldCover funnel.
+The offline suite (**81 tests, zero network calls** — any accidental network call fails the test) checks the pipeline against synthetic 5-year scenarios: a buried rectangular foundation (detected), a 30°-rotated villa inside an invisible modern parcel grid (detected), a pure modern parcel grid, mapped highways, settlements, and a road visible in RGB (all vetoed), and a single-year tractor track (erased). It also covers corridor polyline tiling, CDSE and Overpass error handling, paleochannel/spring extraction, coordinate encryption, the Injection-Recovery benchmark, V8.1 DEM / inventory / WorldCover, `S1`–`S7` experiment helpers, rotated GÖKTÜRK-2 KML polygon matching, and Itiner-e Roman road corridor annotation.
 
 ---
 
@@ -134,7 +148,8 @@ The offline suite (**61 tests, zero network calls** — any accidental network c
 ├── benchmarks/
 │   ├── injection_recovery.py                  # TESS-style Injection-Recovery completeness & FP/100 km² benchmark
 │   ├── a3_real_sites.py                       # Positive control on known Central Anatolian sites
-│   └── v7_prototype.py                        # V7 offline prototype: optical multi-band blob detector (0 PU)
+│   ├── v7_prototype.py                        # V7 offline prototype: optical multi-band blob detector (0 PU)
+│   └── s1_bare_soil.py .. s7_gokturk.py       # Pre-registered experiments S1-S7 (AWS S2, FABDEM, detrend, GÖKTÜRK-2)
 ├── core/
 │   ├── crypto.py                              # Zero-dependency HMAC-SHA256 coordinate encryption
 │   ├── notifier.py                            # Optional Telegram summary ping
@@ -146,13 +161,15 @@ The offline suite (**61 tests, zero network calls** — any accidental network c
 │   ├── dem.py                                 # V8.1: GLO-30 DEM tile cache + plain-mound dome finder (0 PU)
 │   ├── inventory.py                           # V8.1: Wikidata / OSM / Vici known-site & power-tower inventory (0 PU)
 │   ├── worldcover.py                          # V8.1: ESA WorldCover 10m land-cover prefilter (0 PU)
+│   ├── gokturk.py                             # Local 2.5 m GÖKTÜRK-2 L3B (rotated KML polygon) & 1968 CORONA reader
+│   ├── roads.py                               # Itiner-e 2025 Roman road corridors & lost-station windows (non-vetoing)
 │   ├── ghost_math.py                          # High-pass detrending, net persistence, segment-level vetos & byproducts
 │   ├── vetos.py                               # Geometry, ephemerality, RGB visibility & Ghost Index vetos
 │   └── worker.py                              # Nightly cloud scanner
 ├── tools/
 │   └── v8_mound_hunt.py                       # V8.1 funnel: --stage dem (0 PU) | --stage full
-├── journal/                                   # Weekly field logs & anonymized dark-mode figures
-├── tests/                                     # 61 offline tests (pipeline, benchmarks, DEM, inventory, WorldCover, V8.1)
+├── journal/                                   # Weekly field logs, research protocol & results ledger
+├── tests/                                     # 81 offline tests (zero network calls)
 ├── triage.py                                  # Dark-mode Sunday keyboard reviewer (V6 ghost + V8.1 DEM modes)
 ├── requirements-worker.txt                    # Lightweight CI dependencies
 └── requirements.txt                           # Full local environment (+ matplotlib, pandas)
