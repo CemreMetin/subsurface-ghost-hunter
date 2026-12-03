@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import cv2
 import numpy as np
 from rasterio.transform import Affine
 
@@ -19,6 +20,7 @@ from tools.local_25m_hunt import (  # noqa: E402
     HuntError,
     extract_compact_blobs,
     independent_epochs,
+    merge_channel_blobs,
     mosaic_date,
     priority_rank_score,
     robust_local_z,
@@ -95,6 +97,30 @@ class TestLocal25mHunt(unittest.TestCase):
         z = robust_local_z(arr, blur_sigma_px=20.0)
         self.assertGreater(float(z[64, 64]), 3.0)
 
+    def test_robust_local_z_no_false_edge_band_at_swath_nodata(self):
+        # Regional gradient + noise + a rotated nodata wedge, as on a diagonal GÖKTÜRK-2 swath edge.
+        rng = np.random.default_rng(0)
+        yy, xx = np.mgrid[0:600, 0:600].astype(np.float32)
+        arr = 0.30 + 0.0004 * xx + rng.normal(0, 0.01, (600, 600)).astype(np.float32)
+        arr[xx + 0.6 * yy > 700] = np.nan
+        z = robust_local_z(arr, 30.0)
+        dist = cv2.distanceTransform(np.isfinite(arr).astype(np.uint8), cv2.DIST_L2, 5)
+        band = (dist > 0) & (dist <= 60) & np.isfinite(z)
+        interior = dist > 150
+        self.assertLess(float(np.mean(np.abs(z[band]) >= 2.2)), 0.08)  # was 0.28 with median filling
+        self.assertLess(float(np.mean(np.abs(z[interior]) >= 2.2)), 0.05)
+        self.assertTrue(np.all(np.isnan(z[(dist > 0) & (dist <= 10)])))  # one-sided background masked
+
+    def test_merge_channel_blobs_keeps_channels_apart(self):
+        dry_tell_ndvi = dict(cx=40.0, cy=40.0, diam_m=100.0, persist_dates=3, med_abs_z=3.0, circularity=0.9, sign=-1)
+        dry_tell_bright = dict(cx=41.0, cy=39.0, diam_m=90.0, persist_dates=2, med_abs_z=2.5, circularity=0.8, sign=1)
+        bright_only = dict(cx=100.0, cy=10.0, diam_m=60.0, persist_dates=2, med_abs_z=2.4, circularity=0.7, sign=1)
+        out = merge_channel_blobs({"NDVI": [dry_tell_ndvi], "BRIGHT": [dry_tell_bright, bright_only]}, px_m=5.0)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["channel"], "NDVI+BRIGHT")
+        self.assertEqual(out[0]["sign"], -1)  # sign of the listed-first (strongest) channel, never a sum
+        self.assertEqual(out[1]["channel"], "BRIGHT")
+
 
 class TestLocal25mDates(unittest.TestCase):
     def test_independent_epochs_need_180_days(self):
@@ -146,7 +172,7 @@ class TestLocal25mMain(unittest.TestCase):
     def test_saved_json_has_no_location_fields(self):
         secret = "s" * 24
         cand = dict(lat=1.5, lon=2.5, cx=10.0, cy=20.0, status="UNLISTED", priority_score=3.0, diam_m=80.0,
-                    circularity=0.8, persist_dates=2, sign=1, corona_abs_z=None, road_dist_km=None,
+                    circularity=0.8, persist_dates=2, sign=1, channel="NDVI", corona_abs_z=None, road_dist_km=None,
                     station_windows=[])
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"COORD_SECRET": secret}),                 mock.patch.object(hunt, "_load_dotenv"), mock.patch.object(hunt, "scan_bbox", return_value=[cand]),                 mock.patch.object(hunt, "OUT_DIR", Path(td)):
             hunt.main(self.ARGS)

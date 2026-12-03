@@ -72,16 +72,25 @@ class HuntError(RuntimeError):
     """A stop the user must see (too few independent dates, inventory down, no COORD_SECRET)."""
 
 
-def robust_local_z(arr: np.ndarray, blur_sigma_px: float = 30.0) -> np.ndarray:
-    """Subtract local background (Gaussian blur) and normalize by robust MAD."""
+def robust_local_z(arr: np.ndarray, blur_sigma_px: float = 30.0, min_support: float = 0.9) -> np.ndarray:
+    """
+    Subtract the local background and normalize by robust MAD.
+
+    The background is a normalized convolution, blur(arr * valid) / blur(valid), so nodata never
+    pulls it toward a global value. Pixels whose blur window is less than min_support valid
+    (rotated swath edges) are NaN: their background is too one-sided to trust.
+    """
     valid = np.isfinite(arr)
     if not np.any(valid):
         return np.full_like(arr, np.nan, dtype=np.float32)
-    med_global = float(np.nanmedian(arr))
-    filled = np.where(valid, arr, med_global).astype(np.float32)
-    bg = cv2.GaussianBlur(filled, (0, 0), blur_sigma_px)
-    hp = np.where(valid, arr - bg, np.nan).astype(np.float32)
-    vals = hp[valid]
+    filled = np.where(valid, arr, 0.0).astype(np.float32)
+    support = cv2.GaussianBlur(valid.astype(np.float32), (0, 0), blur_sigma_px)
+    bg = cv2.GaussianBlur(filled, (0, 0), blur_sigma_px) / np.maximum(support, 1e-6)
+    keep = valid & (support >= min_support)
+    hp = np.where(keep, arr - bg, np.nan).astype(np.float32)
+    vals = hp[keep]
+    if vals.size == 0:
+        return np.full_like(arr, np.nan, dtype=np.float32)
     med = float(np.median(vals))
     mad = float(np.median(np.abs(vals - med)))
     scale = max(1.4826 * mad, 1e-5)
@@ -184,8 +193,34 @@ def extract_compact_blobs(
             "sign": sign_val,
         })
 
-    blobs.sort(key=lambda b: (b["persist_dates"], b["med_abs_z"] * b["circularity"]), reverse=True)
+    blobs.sort(key=_blob_rank, reverse=True)
     return blobs
+
+
+def _blob_rank(b: Dict) -> Tuple[float, float]:
+    return b["persist_dates"], b["med_abs_z"] * b["circularity"]
+
+
+def merge_channel_blobs(per_channel: Dict[str, List[Dict]], px_m: float = SCAN_PX_M) -> List[Dict]:
+    """
+    Merge blobs found separately per index channel. NDVI and brightness signs mean opposite things
+    (a dry tell is NDVI- but BRIGHT+), so channels are never mixed pixel by pixel. Blobs whose centres
+    lie within half the larger diameter are one place: the strongest blob is kept, its 'sign' belongs to
+    its own channel (listed first), and 'channel' lists every channel that saw it.
+    """
+    tagged = sorted(
+        (dict(b, channel=name) for name, blobs in per_channel.items() for b in blobs), key=_blob_rank, reverse=True
+    )
+    kept: List[Dict] = []
+    for b in tagged:
+        for k in kept:
+            if math.hypot(b["cx"] - k["cx"], b["cy"] - k["cy"]) * px_m <= max(b["diam_m"], k["diam_m"]) / 2.0:
+                if b["channel"] not in k["channel"].split("+"):
+                    k["channel"] += "+" + b["channel"]
+                break
+        else:
+            kept.append(b)
+    return kept
 
 
 def priority_rank_score(
@@ -362,15 +397,11 @@ def scan_bbox(
     z_ndvi_stack = [nanmean_maps([z_ndvi_by_date[i] for i in ep]) for ep in epochs]
     z_luma_stack = [nanmean_maps([z_luma_by_date[i] for i in ep]) for ep in epochs]
 
-    net_n, abs_n, sign_n = unsigned_sign_pure_persistence(z_ndvi_stack)
-    net_l, abs_l, sign_l = unsigned_sign_pure_persistence(z_luma_stack)
-    # Take pixel-wise stronger channel (NDVI or brightness)
-    use_ndvi = (net_n > net_l) | ((net_n == net_l) & (abs_n >= abs_l))
-    net = np.where(use_ndvi, net_n, net_l)
-    mean_abs = np.where(use_ndvi, abs_n, abs_l)
-    dom_sign = np.where(use_ndvi, sign_n, sign_l)
-
-    blobs = extract_compact_blobs(net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=need)
+    per_channel = {}
+    for name, stack in (("NDVI", z_ndvi_stack), ("BRIGHT", z_luma_stack)):
+        net, mean_abs, dom_sign = unsigned_sign_pure_persistence(stack)
+        per_channel[name] = extract_compact_blobs(net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=need)
+    blobs = merge_channel_blobs(per_channel, SCAN_PX_M)
 
     # Load spatial filters (Wikidata P11729 / OSM / Vici + Itiner-e 2025 + CORONA)
     inv_sites, _ = fetch_inventory(bbox)
@@ -467,7 +498,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(
             f"  #{i:02d} [{c['status'][:22]:22s}] score={c['priority_score']:.2f} "
             f"diam={c['diam_m']:.0f}m circ={c['circularity']:.2f} dates={c['persist_dates']} "
-            f"sign={c['sign']:+d} corZ={c['corona_abs_z']} road={c['road_dist_km']}km "
+            f"{c['channel']} sign={c['sign']:+d} corZ={c['corona_abs_z']} road={c['road_dist_km']}km "
             f"win={c['station_windows']}{loc}"
         )
 
