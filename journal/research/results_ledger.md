@@ -457,11 +457,17 @@ katmanı (CORONA 1968 ile yan yana) olarak kullanılır.
   `+ 0.5 × min(|CORONA ring_z|, 4)`; Roma yoluna ≤ 3 km ise `+ 0.6 × (1 − d/3)`; kayıp istasyon penceresi `+ 0.75`;
   en yakın bilinen yere ≥ 3 km `+ 0.35`. Tek hard filtre WorldCover (yapı ≥ 0.25, su ≥ 0.20, ağaç ≥ 0.40).
 
-**Ölçüm:** Pozitif kontrol = yığının ≥ 2 epokla kapsadığı bilinen envanter yerlerinden kaçının 350 m içinde bir blob
-merkezi olduğu (WorldCover filtresi ve top-N kesiminden önce). Ayrıca aday sayısı / km² raporlanır.
+**Ölçüm:**
+- Pozitif kontrol payda: ≥ 2 bağımsız epokla kapsanan VE WorldCover-temiz (120 m çekirdekte yapı < 0.25, su < 0.20,
+  ağaç < 0.40; kırsal) bilinen envanter yerleri. Pay: bunlardan 350 m içinde bir blob merkezi olanlar (blob'lar
+  WorldCover filtresi ve top-N kesiminden önce).
+- Aday bütçesi: WorldCover filtresini geçen UNLISTED aday sayısı (top-N kesiminden önce) / ≥ 2 epokla kapsanan alan,
+  100 km² başına.
 
-**Karar kuralı (taslak — canlı koşudan önce Cemre onaylayacak):** Pozitif kontrol kapsanan bilinen yerlerin
-≥ %50'sini bulmazsa dedektör otomatik aday üretimi için RED; yalnızca görsel triage katmanı olarak kalır.
+**Karar kuralı (KİLİTLİ, 2026-12-03, Cemre onayı):** Dedektör otomatik aday üretimi için ancak İKİ koşul birden
+sağlanırsa KABUL: (1) pozitif kontrol paydadaki yerlerin ≥ %50'sini kör bulur, (2) aday bütçesi ≤ 20 aday / 100 km².
+Biri bile sağlanmazsa RED; GÖKTÜRK-2 yalnızca görsel triage katmanı olarak kalır. Bu kayıt canlı koşudan sonra
+değiştirilmez.
 
 ### L1 — Çevrimdışı enjeksiyon-geri kazanım (sentetik, `benchmarks/local25_injection.py`)
 2 × 2 km sentetik alan, 250 m parseller (her epokta yeniden çekilen ofset, σ = 1.5) + piksel gürültüsü (σ = 1), 3 epok,
