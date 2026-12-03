@@ -38,3 +38,26 @@
   (gitignored); all 8 covered rural sites sit within 0.12–4.48 km of a Main Roman Road (`Kınık Höyük` 0.12 km, `Tracias` window).
 - Next: optionally wire local GÖKTÜRK-2 2.5 m + CORONA chip & Itiner-e road distance into `triage.py` HUD, and remove
   `top_n = 60` DEM cap (Plan v3 Step 2).
+
+## 2026-12-02 (Late) — Antigravity — Public Repo Push (`a87f9c6`) + Local 2.5 m Multi-Date Hunter (`tools/local_25m_hunt.py`)
+
+- Public repo: security/PII/coordinate audit passed (zero leaks), `README.md` rewritten cleanly for the Two-Tier
+  Architecture (Cloud Open-Data Baseline + Local 2.5 m Mode) and pushed to `origin/main` (`a87f9c6`).
+- New (local, uncommitted): `tools/local_25m_hunt.py` + `tests/test_local_25m_hunt.py` unifying all 4 local 2.5 m methods
+  (1968 CORONA contrast, sign-pure unsigned multi-date persistence, compact circular/island geometry, and non-vetoing
+  settlement-gap × Itiner-e 2025 Roman road ranking + Wikidata `P11729` / WorldCover prefilters).
+- Tests: 81 -> 85 offline tests passing.
+- Next (tomorrow): drop +15 GÖKTÜRK-2 (Jul–Oct, cloud < 10%) & +1–2 southern CORONA 1968 GeoTIFFs into `Kaynaklar/`,
+  run first live 2.5 m multi-date hunt, wire 4-panel 2.5 m view into `triage.py`, and add NASA ICESat-2 laser checks.
+
+## 2026-12-03 — Claude Opus 5.5 — Local 2.5 m hunter audit fixes (6 local commits, not pushed)
+
+- Cloud filter now percent (`max_cloud_pct=10`; S7 footnote: 3/15 clean scenes had been dropped); persistence mean only
+  over dominant-sign epochs; same-date tiles mosaicked; independent epochs need >= 180 d (`--min-gap-days`), < 2 → stop.
+- `.env` + `require_secret` before scanning; `cx`/`cy` no longer saved; normalized-convolution z with swath-edge mask;
+  NDVI/BRIGHT blobs extracted separately and merged; atomic `ensure_extracted`; stop if Wikidata and OSM both fail;
+  WorldCover outage tolerated; `Resampling.average`; CORONA CRS-aware chip and non-square pixel ring.
+- New: blind positive-control line, `benchmarks/local25_injection.py`, L1 pre-registration in `results_ledger.md`
+  (decision rule still a draft for Cemre). Synthetic recovery: 80–240 m ≈ 1.0 at 6 sd contrast, 40 m never, 320 m
+  0.2–0.5 at σ 150 m vs 0.9–1.0 at σ 300 m. Tests: 85 -> 99, offline.
+- Not done: no live scan, triage 4-panel view, v8 `top_n`, P3 items.
