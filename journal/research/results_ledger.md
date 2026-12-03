@@ -401,6 +401,11 @@ planından ayırıyor mu? 2.5 m yerel doku (High-Pass) tek başına veya 2.5 m N
 **Veri:** Yerel GÖKTÜRK-2 L3B paketi (15 sahne, kış ayları Aralık–Şubat hariç, bulut ≤ %15), gerçek dönük KML poligonu
 ve geçerli piksel kontrolü (`pipeline/gokturk.py`, bant sırası deneysel doğrulandı: R, G, B, NIR).
 
+> **Dipnot (2026-12-03, birim hatası):** KML `cloud` alanı yüzde cinsindendir, kod ise `<= 0.15` eşiğini oran gibi
+> uyguladı (fiilen bulut ≤ %0.15). Bu nedenle 15 sahneden bulutu %0.55, %0.90 ve %1.67 olan 3 temiz sahne S7 pilotunda
+> dışarıda kaldı. Sonuç tablosu bu eksik alt kümeyle üretildi; düzeltme sonrası (`max_cloud_pct=10.0`) S7 yeniden
+> koşulmadı, ret kararı bu çekinceyle okunmalı.
+
 **Pozitifler (kapsama içi kırsal yerler, WorldCover yapı < 0.25):**
 - Kazılmamış höyük alt kümesi (n=4): Bekçitepe Höyük, Kızıl Höyük (30 m DEM'in kaçırdığı 5.4 m), Tepebağları Höyük, Yazıhöyük.
 - Ek kırsal kontrol yerleri (n=4): Kınık Höyük, Köşk Höyük, Zeyve Höyük, Faustinopolis (gömülü Roma kenti).

@@ -1,0 +1,401 @@
+"""
+Local 2.5 m Multi-Temporal Discovery Engine (GÖKTÜRK-2 L3B + 1968 CORONA + Itiner-e 2025).
+
+Unifies the 4 local high-resolution methods beyond the 10 m / 30 m global cloud ceiling:
+  1. 1968->2022 Erased Mound score: strong circular/compact contrast in 1968 CORONA (~2.2 m)
+     even where modern deep ploughing has flattened the relief.
+  2. Sign-pure unsigned multi-date persistence (Kızıl Höyük lesson): detects compact anomalies
+     staying strongly anomalous in the SAME sign (+ OR -) across >= 2 GÖKTÜRK-2 dates.
+  3. Intra-parcel island geometry: filters out straight rectangular farm parcels via circularity
+     and elongation bounds (40–300 m diameter).
+  4. Settlement-gap x Itiner-e 2025 Roman road priority ranking (NEVER vetos): surfaces
+     unlisted candidates near Roman roads (<= 3 km) / lost station windows (Scolla, Tracias,
+     Caena, Salaberina) and inside unexpected gaps between known mounds.
+
+All coordinates are HMAC-SHA256 encrypted in saved outputs; zero raw coordinates are printed
+unless --show-local is explicitly passed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import cv2
+import numpy as np
+import rasterio
+from rasterio.transform import Affine
+from rasterio.warp import Resampling, reproject, transform, transform_bounds
+
+from benchmarks.a3_real_sites import ring_z
+from core.crypto import coord_hash, encrypt_coords
+from pipeline.gokturk import (
+    BAND_B,
+    BAND_G,
+    BAND_NIR,
+    BAND_R,
+    GokturkScene,
+    compute_gokturk_indices,
+    ensure_extracted,
+    index_bundle,
+    read_corona_chip,
+    read_gokturk_chip,
+    scenes_covering,
+)
+from pipeline.inventory import fetch_inventory, match_inventory
+from pipeline.roads import DEFAULT_CACHE as ROADS_CACHE
+from pipeline.roads import annotate_point, load_roads
+from pipeline.worldcover import landcover_fractions
+
+OUT_DIR = Path("data/local_25m_hunt")
+SCAN_PX_M = 5.0  # 5 m working grid for fast multi-scene stacking (40-300 m features = 8-60 px)
+MIN_DIAM_M = 40.0
+MAX_DIAM_M = 320.0
+MIN_CIRCULARITY = 0.35
+MAX_ELONGATION = 2.4
+Z_THRESHOLD = 2.2
+MAX_CLOUD_PCT = 10.0  # GÖKTÜRK-2 KML 'cloud' is a percentage
+
+
+def robust_local_z(arr: np.ndarray, blur_sigma_px: float = 30.0) -> np.ndarray:
+    """Subtract local background (Gaussian blur) and normalize by robust MAD."""
+    valid = np.isfinite(arr)
+    if not np.any(valid):
+        return np.full_like(arr, np.nan, dtype=np.float32)
+    med_global = float(np.nanmedian(arr))
+    filled = np.where(valid, arr, med_global).astype(np.float32)
+    bg = cv2.GaussianBlur(filled, (0, 0), blur_sigma_px)
+    hp = np.where(valid, arr - bg, np.nan).astype(np.float32)
+    vals = hp[valid]
+    med = float(np.median(vals))
+    mad = float(np.median(np.abs(vals - med)))
+    scale = max(1.4826 * mad, 1e-5)
+    return ((hp - med) / scale).astype(np.float32)
+
+
+def unsigned_sign_pure_persistence(
+    z_stack: Sequence[np.ndarray],
+    z_thresh: float = Z_THRESHOLD,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Compute sign-pure unsigned persistence across multi-date z-maps.
+
+    A pixel scores high if it exceeds |z| >= z_thresh in the SAME direction (+ OR -)
+    across multiple dates, suppressing crop-rotation sign flips while keeping both dry
+    tells (+) and moist/green steppe rings (-, like Kızıl Höyük).
+
+    Returns:
+      - net_count: integer array of |count(z >= thr) - count(z <= -thr)|
+      - mean_abs_z: mean |z| over the dates anomalous in the dominant sign only, so quiet dates
+        do not dilute it and adding scenes never makes the gate stricter (0 where no such date)
+      - dom_sign: +1 if predominantly positive, -1 if predominantly negative, 0 if tied
+    """
+    if not z_stack:
+        empty = np.zeros((1, 1), dtype=np.float32)
+        return empty.astype(np.int16), empty, empty.astype(np.int8)
+    st = np.stack([np.asarray(z, dtype=np.float32) for z in z_stack], axis=0)
+    pos = np.sum(st >= z_thresh, axis=0)
+    neg = np.sum(st <= -z_thresh, axis=0)
+    net = np.abs(pos - neg).astype(np.int16)
+    dom_sign = np.where(pos > neg, 1, np.where(neg > pos, -1, 0)).astype(np.int8)
+    agree = (st * dom_sign) >= z_thresh  # NaN compares False; dom_sign 0 never agrees
+    n_agree = agree.sum(axis=0)
+    sum_abs = np.where(agree, np.abs(st), 0.0).sum(axis=0)
+    mean_abs = np.where(n_agree > 0, sum_abs / np.maximum(n_agree, 1), 0.0).astype(np.float32)
+    return net, mean_abs, dom_sign
+
+
+def extract_compact_blobs(
+    net_count: np.ndarray,
+    mean_abs_z: np.ndarray,
+    dom_sign: np.ndarray,
+    px_m: float = SCAN_PX_M,
+    min_dates: int = 2,
+    min_diam_m: float = MIN_DIAM_M,
+    max_diam_m: float = MAX_DIAM_M,
+    min_circ: float = MIN_CIRCULARITY,
+    max_elong: float = MAX_ELONGATION,
+) -> List[Dict[str, float]]:
+    """Extract compact circular/oval multi-date persistent blobs (rejecting linear/rectangular fields)."""
+    mask = ((net_count >= min_dates) & (mean_abs_z >= Z_THRESHOLD)).astype(np.uint8)
+    # Clean 1-px noise without merging distinct mounds
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    min_area_px = math.pi * (min_diam_m / (2.0 * px_m)) ** 2
+    max_area_px = math.pi * (max_diam_m / (2.0 * px_m)) ** 2
+
+    blobs: List[Dict[str, float]] = []
+    for lbl in range(1, num_labels):
+        area = float(stats[lbl, cv2.CC_STAT_AREA])
+        if area < min_area_px or area > max_area_px:
+            continue
+        comp = (labels == lbl).astype(np.uint8)
+        contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            continue
+        cnt = max(contours, key=cv2.contourArea)
+        perim = float(cv2.arcLength(cnt, True))
+        if perim <= 1e-3:
+            continue
+        circ = 4.0 * math.pi * area / (perim * perim)
+        if circ < min_circ:
+            continue
+        # Elongation from minAreaRect
+        (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
+        elong = max(rw, rh) / max(min(rw, rh), 1.0)
+        if elong > max_elong:
+            continue
+
+        cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
+        ys, xs = np.where(labels == lbl)
+        peak_z = float(np.max(mean_abs_z[ys, xs]))
+        med_z = float(np.median(mean_abs_z[ys, xs]))
+        max_dates = int(np.max(net_count[ys, xs]))
+        sign_val = int(np.sign(np.sum(dom_sign[ys, xs])))
+        diam_m = 2.0 * math.sqrt(area / math.pi) * px_m
+
+        blobs.append({
+            "cx": cx,
+            "cy": cy,
+            "diam_m": round(diam_m, 1),
+            "circularity": round(circ, 3),
+            "elongation": round(elong, 2),
+            "persist_dates": max_dates,
+            "med_abs_z": round(med_z, 2),
+            "peak_abs_z": round(peak_z, 2),
+            "sign": sign_val,
+        })
+
+    blobs.sort(key=lambda b: (b["persist_dates"], b["med_abs_z"] * b["circularity"]), reverse=True)
+    return blobs
+
+
+def priority_rank_score(
+    med_abs_z: float,
+    circularity: float,
+    persist_dates: int,
+    corona_abs_z: Optional[float],
+    road_dist_km: Optional[float],
+    station_windows: Sequence[str],
+    nearest_known_km: Optional[float],
+) -> float:
+    """
+    Non-vetoing priority score combining signal strength, 1968 CORONA confirmation,
+    Roman road proximity, lost-station window bonus, and settlement-gap bonus.
+    """
+    base = med_abs_z * (0.6 + 0.4 * circularity) * (1.0 + 0.25 * max(persist_dates - 1, 0))
+    if corona_abs_z is not None and np.isfinite(corona_abs_z):
+        base += 0.5 * min(abs(corona_abs_z), 4.0)
+    if road_dist_km is not None and road_dist_km <= 3.0:
+        base += 0.6 * (1.0 - road_dist_km / 3.0)
+    if station_windows:
+        base += 0.75
+    if nearest_known_km is not None and nearest_known_km >= 3.0:
+        base += 0.35
+    return round(float(base), 3)
+
+
+def corona_contrast_at(corona_paths: Sequence[Path], lon: float, lat: float) -> Tuple[Optional[np.ndarray], Optional[float]]:
+    """Return (1968 CORONA chip, |ring_z| contrast) if covered by a local CORONA GeoTIFF."""
+    chip, frac = read_corona_chip(corona_paths, lon, lat, half_m=500.0)
+    if chip is None or frac < 0.6:
+        return None, None
+    h, w = chip.shape
+    px_m = 1000.0 / max(h, 1)
+    yy, xx = np.mgrid[0:h, 0:w]
+    r = np.hypot(xx - (w - 1) / 2.0, yy - (h - 1) / 2.0) * px_m
+    core = (r <= 100.0) & (chip > 0)
+    ring = (r >= 220.0) & (r <= 480.0) & (chip > 0)
+    if not np.any(core) or not np.any(ring):
+        return chip, None
+    z = ring_z(chip[core], chip[ring])
+    return chip, (round(abs(float(z)), 2) if np.isfinite(z) else None)
+
+
+def reproject_bbox_window(
+    tif_path: Path,
+    dst_crs: str,
+    dst_transform: Affine,
+    dst_shape: Tuple[int, int],
+) -> np.ndarray:
+    """Reproject a 4-band GÖKTÜRK-2 GeoTIFF onto a common target grid (4, H, W)."""
+    h, w = dst_shape
+    dst = np.zeros((4, h, w), dtype=np.float32)
+    with rasterio.open(tif_path) as src:
+        for b in range(4):
+            reproject(
+                source=rasterio.band(src, b + 1),
+                destination=dst[b],
+                src_transform=src.transform,
+                src_crs=src.crs,
+                dst_transform=dst_transform,
+                dst_crs=dst_crs,
+                resampling=Resampling.bilinear,
+                src_nodata=0,
+                dst_nodata=0,
+            )
+    return dst
+
+
+def scan_bbox(
+    bbox: Tuple[float, float, float, float],
+    bundle_dir: Path,
+    corona_dir: Optional[Path] = None,
+    roads_path: Path = ROADS_CACHE,
+    max_candidates: int = 30,
+    min_dates: int = 2,
+    max_cloud_pct: float = MAX_CLOUD_PCT,
+) -> List[Dict]:
+    """Scan a WGS84 bbox across all overlapping non-winter GÖKTÜRK-2 scenes + CORONA + Itiner-e."""
+    scenes = index_bundle(bundle_dir)
+    min_lon, min_lat, max_lon, max_lat = bbox
+    # Keep non-winter, low-cloud scenes intersecting bbox
+    overlapping = [
+        s for s in scenes
+        if s.month not in (12, 1, 2)
+        and not (s.bbox[2] < min_lon or s.bbox[0] > max_lon or s.bbox[3] < min_lat or s.bbox[1] > max_lat)
+    ]
+    relevant = [s for s in overlapping if s.cloud <= max_cloud_pct]
+    print(f"Scenes: {len(overlapping)} non-winter overlap the bbox, {len(overlapping) - len(relevant)} dropped "
+          f"for cloud > {max_cloud_pct:g}%.")
+    if not relevant:
+        return []
+
+    dst_crs = "EPSG:32636"
+    x0, y0, x1, y1 = transform_bounds("EPSG:4326", dst_crs, min_lon, min_lat, max_lon, max_lat)
+    w = max(1, int(math.ceil((x1 - x0) / SCAN_PX_M)))
+    h = max(1, int(math.ceil((y1 - y0) / SCAN_PX_M)))
+    dst_tf = Affine(SCAN_PX_M, 0.0, x0, 0.0, -SCAN_PX_M, y1)
+
+    z_ndvi_stack: List[np.ndarray] = []
+    z_luma_stack: List[np.ndarray] = []
+    used_dates: List[str] = []
+    seen_dates = set()
+    for sc in relevant:
+        # Avoid stacking two scenes from the exact same date as "2 dates"
+        if sc.date in seen_dates:
+            continue
+        tif = ensure_extracted(sc)
+        arr = reproject_bbox_window(tif, dst_crs, dst_tf, (h, w))
+        valid_frac = float(np.mean((arr[0] > 0) & (arr[3] > 0)))
+        if valid_frac < 0.05:
+            continue
+        idx = compute_gokturk_indices(arr)
+        z_ndvi_stack.append(robust_local_z(idx["NDVI"], blur_sigma_px=30.0))
+        z_luma_stack.append(robust_local_z(idx["BRIGHT"], blur_sigma_px=30.0))
+        used_dates.append(sc.date)
+        seen_dates.add(sc.date)
+
+    eff_min_dates = min(min_dates, len(z_ndvi_stack))
+    if eff_min_dates < 1:
+        return []
+
+    net_n, abs_n, sign_n = unsigned_sign_pure_persistence(z_ndvi_stack)
+    net_l, abs_l, sign_l = unsigned_sign_pure_persistence(z_luma_stack)
+    # Take pixel-wise stronger channel (NDVI or brightness)
+    use_ndvi = (net_n > net_l) | ((net_n == net_l) & (abs_n >= abs_l))
+    net = np.where(use_ndvi, net_n, net_l)
+    mean_abs = np.where(use_ndvi, abs_n, abs_l)
+    dom_sign = np.where(use_ndvi, sign_n, sign_l)
+
+    blobs = extract_compact_blobs(net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=eff_min_dates)
+
+    # Load spatial filters (Wikidata P11729 / OSM / Vici + Itiner-e 2025 + CORONA)
+    inv_sites, _ = fetch_inventory(bbox)
+    known_sites = [s for s in inv_sites if s.get("kind") == "site"]
+    road_segs = load_roads(roads_path)
+    corona_paths = sorted(corona_dir.glob("*.tif")) if (corona_dir and corona_dir.exists()) else []
+
+    candidates: List[Dict] = []
+    for b in blobs[: max_candidates * 4]:
+        ux = x0 + (b["cx"] + 0.5) * SCAN_PX_M
+        uy = y1 - (b["cy"] + 0.5) * SCAN_PX_M
+        lons, lats = transform(dst_crs, "EPSG:4326", [ux], [uy])
+        lon, lat = float(lons[0]), float(lats[0])
+
+        wc = landcover_fractions(lat, lon)
+        if wc.get("built_frac", 0.0) >= 0.25 or wc.get("water_frac", 0.0) >= 0.20 or wc.get("tree_frac", 0.0) >= 0.40:
+            continue
+
+        inv_match = match_inventory(lat, lon, known_sites, radius_m=350.0)
+        nearest_known_km = None
+        if known_sites:
+            dists = [
+                math.hypot((lat - s["lat"]) * 111.32, (lon - s["lon"]) * 111.32 * math.cos(math.radians(lat)))
+                for s in known_sites
+            ]
+            nearest_known_km = round(min(dists), 2)
+
+        road_ann = annotate_point(lon, lat, road_segs)
+        _, cor_z = corona_contrast_at(corona_paths, lon, lat)
+
+        score = priority_rank_score(
+            med_abs_z=b["med_abs_z"],
+            circularity=b["circularity"],
+            persist_dates=b["persist_dates"],
+            corona_abs_z=cor_z,
+            road_dist_km=road_ann["road_dist_km"],
+            station_windows=road_ann["station_windows"],
+            nearest_known_km=nearest_known_km,
+        )
+        candidates.append({
+            "lat": lat,
+            "lon": lon,
+            "status": f"KNOWN:{inv_match['name']}" if inv_match else "UNLISTED",
+            "priority_score": score,
+            "corona_abs_z": cor_z,
+            "nearest_known_km": nearest_known_km,
+            "n_dates_available": len(used_dates),
+            **b,
+            **road_ann,
+        })
+
+    candidates.sort(key=lambda c: c["priority_score"], reverse=True)
+    return candidates[:max_candidates]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Local 2.5 m GÖKTÜRK-2 + 1968 CORONA + Itiner-e hunter")
+    ap.add_argument("--bundle", type=Path, required=True, help="Directory of GÖKTÜRK-2 KML + LZMA zip scenes")
+    ap.add_argument("--corona-dir", type=Path, default=None, help="Directory of 1968 CORONA GeoTIFFs")
+    ap.add_argument("--bbox", type=str, required=True, help="min_lon,min_lat,max_lon,max_lat")
+    ap.add_argument("--min-dates", type=int, default=2)
+    ap.add_argument("--top", type=int, default=20)
+    ap.add_argument("--show-local", action="store_true", help="Print decrypted local coords (never commit output)")
+    args = ap.parse_args()
+
+    bbox = tuple(float(x.strip()) for x in args.bbox.split(","))
+    cands = scan_bbox(bbox, args.bundle, args.corona_dir, max_candidates=args.top, min_dates=args.min_dates)
+    secret = os.getenv("COORD_SECRET", "")
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    safe_out = []
+    for c in cands:
+        rec = {k: v for k, v in c.items() if k not in ("lat", "lon")}
+        if len(secret) >= 16:
+            rec["coord_hash"] = coord_hash(c["lat"], c["lon"], secret)
+            rec["enc_coords"] = encrypt_coords(c["lat"], c["lon"], secret)
+        safe_out.append(rec)
+    out_json = OUT_DIR / "latest_candidates.json"
+    out_json.write_text(json.dumps(safe_out, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    print(f"Found {len(cands)} compact 2.5 m candidates (saved encrypted summary to {out_json}).")
+    for i, c in enumerate(cands, 1):
+        loc = f" ({c['lat']:.5f}, {c['lon']:.5f})" if args.show_local else ""
+        print(
+            f"  #{i:02d} [{c['status'][:22]:22s}] score={c['priority_score']:.2f} "
+            f"diam={c['diam_m']:.0f}m circ={c['circularity']:.2f} dates={c['persist_dates']} "
+            f"sign={c['sign']:+d} corZ={c['corona_abs_z']} road={c['road_dist_km']}km "
+            f"win={c['station_windows']}{loc}"
+        )
+
+
+if __name__ == "__main__":
+    main()

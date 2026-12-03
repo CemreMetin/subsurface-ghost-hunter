@@ -34,7 +34,7 @@ class GokturkScene:
     stem: str
     date: str  # YYYY-MM-DD
     month: int
-    cloud: float
+    cloud: float  # percent of the scene (KML 'cloud' field; values above 1 occur)
     polygon: Tuple[Tuple[float, float], ...]  # (lon, lat) ring
     bbox: Tuple[float, float, float, float]  # (min_lon, min_lat, max_lon, max_lat)
     zip_path: Path
@@ -130,13 +130,13 @@ def scenes_covering(
     lon: float,
     lat: float,
     scenes: Sequence[GokturkScene],
-    max_cloud: float = 0.15,
+    max_cloud_pct: float = 10.0,
     exclude_months: Sequence[int] = (12, 1, 2),
 ) -> List[GokturkScene]:
     """Return all scenes whose exact polygon covers (lon, lat), passing cloud/season filters."""
     hits: List[GokturkScene] = []
     for sc in scenes:
-        if sc.cloud > max_cloud:
+        if sc.cloud > max_cloud_pct:
             continue
         if sc.month in exclude_months:
             continue
