@@ -33,7 +33,8 @@ from rasterio.transform import Affine
 from rasterio.warp import Resampling, reproject, transform, transform_bounds
 
 from benchmarks.a3_real_sites import ring_z
-from core.crypto import coord_hash, encrypt_coords
+from benchmarks.injection_recovery import _load_dotenv
+from core.crypto import coord_hash, encrypt_coords, require_secret
 from pipeline.gokturk import (
     BAND_B,
     BAND_G,
@@ -54,6 +55,8 @@ from pipeline.roads import annotate_point, load_roads
 from pipeline.worldcover import landcover_fractions
 
 OUT_DIR = Path("data/local_25m_hunt")
+# Grid offsets plus the CLI bbox give the location back, so they never reach the saved file.
+PRIVATE_KEYS = ("lat", "lon", "cx", "cy")
 SCAN_PX_M = 5.0  # 5 m working grid for fast multi-scene stacking (40-300 m features = 8-60 px)
 MIN_DIAM_M = 40.0
 MAX_DIAM_M = 320.0
@@ -423,7 +426,7 @@ def scan_bbox(
     return candidates[:max_candidates]
 
 
-def main() -> None:
+def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="Local 2.5 m GÖKTÜRK-2 + 1968 CORONA + Itiner-e hunter")
     ap.add_argument("--bundle", type=Path, required=True, help="Directory of GÖKTÜRK-2 KML + LZMA zip scenes")
     ap.add_argument("--corona-dir", type=Path, default=None, help="Directory of 1968 CORONA GeoTIFFs")
@@ -432,7 +435,14 @@ def main() -> None:
     ap.add_argument("--min-gap-days", type=int, default=MIN_GAP_DAYS, help="days between independent epochs")
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--show-local", action="store_true", help="Print decrypted local coords (never commit output)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    # Fail before hours of reprojection, not after: without the secret the results cannot be kept.
+    _load_dotenv()
+    try:
+        secret = require_secret(os.environ.get("COORD_SECRET", "").strip(), "COORD_SECRET")
+    except ValueError as err:
+        raise SystemExit(f"Stopped: {err} Add it to the local .env file.")
 
     bbox = tuple(float(x.strip()) for x in args.bbox.split(","))
     try:
@@ -440,15 +450,13 @@ def main() -> None:
                           min_gap_days=args.min_gap_days)
     except HuntError as err:
         raise SystemExit(f"Stopped: {err}")
-    secret = os.getenv("COORD_SECRET", "")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     safe_out = []
     for c in cands:
-        rec = {k: v for k, v in c.items() if k not in ("lat", "lon")}
-        if len(secret) >= 16:
-            rec["coord_hash"] = coord_hash(c["lat"], c["lon"], secret)
-            rec["enc_coords"] = encrypt_coords(c["lat"], c["lon"], secret)
+        rec = {k: v for k, v in c.items() if k not in PRIVATE_KEYS}
+        rec["coord_hash"] = coord_hash(c["lat"], c["lon"], secret)
+        rec["enc_coords"] = encrypt_coords(c["lat"], c["lon"], secret)
         safe_out.append(rec)
     out_json = OUT_DIR / "latest_candidates.json"
     out_json.write_text(json.dumps(safe_out, indent=2, ensure_ascii=False), encoding="utf-8")

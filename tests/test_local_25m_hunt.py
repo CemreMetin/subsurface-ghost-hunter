@@ -1,6 +1,9 @@
+import json
+import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +12,8 @@ from rasterio.transform import Affine
 sys.path.insert(0, str(Path(__file__).parent))
 from gk2_fixtures import PX, X0, Y0, UTM, bbox_lonlat, write_scene  # noqa: E402
 
+import tools.local_25m_hunt as hunt  # noqa: E402
+from core.crypto import decrypt_coords  # noqa: E402
 from pipeline.gokturk import ensure_extracted, index_bundle  # noqa: E402
 from tools.local_25m_hunt import (  # noqa: E402
     HuntError,
@@ -123,6 +128,32 @@ class TestLocal25mDates(unittest.TestCase):
                 scan_bbox(bbox, b, cache_dir=cache)
             with self.assertRaises(HuntError):
                 scan_bbox(bbox, Path(td) / "empty", cache_dir=cache)
+
+
+class TestLocal25mMain(unittest.TestCase):
+    ARGS = ["--bundle", "b", "--bbox", "1,2,3,4"]
+
+    def test_main_stops_before_scanning_without_secret(self):
+        env = {k: v for k, v in os.environ.items() if k != "COORD_SECRET"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(hunt, "_load_dotenv"),                 mock.patch.object(hunt, "scan_bbox") as scan:
+            with self.assertRaises(SystemExit):
+                hunt.main(self.ARGS)
+            os.environ["COORD_SECRET"] = "short"
+            with self.assertRaises(SystemExit):
+                hunt.main(self.ARGS)
+            scan.assert_not_called()
+
+    def test_saved_json_has_no_location_fields(self):
+        secret = "s" * 24
+        cand = dict(lat=1.5, lon=2.5, cx=10.0, cy=20.0, status="UNLISTED", priority_score=3.0, diam_m=80.0,
+                    circularity=0.8, persist_dates=2, sign=1, corona_abs_z=None, road_dist_km=None,
+                    station_windows=[])
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"COORD_SECRET": secret}),                 mock.patch.object(hunt, "_load_dotenv"), mock.patch.object(hunt, "scan_bbox", return_value=[cand]),                 mock.patch.object(hunt, "OUT_DIR", Path(td)):
+            hunt.main(self.ARGS)
+            rec = json.loads((Path(td) / "latest_candidates.json").read_text(encoding="utf-8"))[0]
+        for key in ("lat", "lon", "cx", "cy"):
+            self.assertNotIn(key, rec)
+        self.assertEqual(decrypt_coords(rec["enc_coords"], secret), (1.5, 2.5))
 
 
 if __name__ == "__main__":
