@@ -21,6 +21,7 @@ import argparse
 import json
 import math
 import os
+from datetime import date as _date
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -40,6 +41,7 @@ from pipeline.gokturk import (
     BAND_R,
     GokturkScene,
     compute_gokturk_indices,
+    DEFAULT_CACHE_DIR,
     ensure_extracted,
     index_bundle,
     read_corona_chip,
@@ -59,6 +61,12 @@ MIN_CIRCULARITY = 0.35
 MAX_ELONGATION = 2.4
 Z_THRESHOLD = 2.2
 MAX_CLOUD_PCT = 10.0  # GÖKTÜRK-2 KML 'cloud' is a percentage
+# Scenes closer than this belong to the same crop/stubble season and are not independent evidence.
+MIN_GAP_DAYS = 180
+
+
+class HuntError(RuntimeError):
+    """A stop the user must see (too few independent dates, inventory down, no COORD_SECRET)."""
 
 
 def robust_local_z(arr: np.ndarray, blur_sigma_px: float = 30.0) -> np.ndarray:
@@ -219,6 +227,30 @@ def corona_contrast_at(corona_paths: Sequence[Path], lon: float, lat: float) -> 
     return chip, (round(abs(float(z)), 2) if np.isfinite(z) else None)
 
 
+def independent_epochs(dates: Sequence[str], min_gap_days: int = MIN_GAP_DAYS) -> List[List[int]]:
+    """Group date indices into independent epochs: a date within min_gap_days of its epoch's first date joins it."""
+    order = sorted(range(len(dates)), key=lambda i: dates[i])
+    epochs: List[List[int]] = []
+    anchor: Optional[_date] = None
+    for i in order:
+        d = _date.fromisoformat(dates[i])
+        if anchor is None or (d - anchor).days >= min_gap_days:
+            epochs.append([i])
+            anchor = d
+        else:
+            epochs[-1].append(i)
+    return epochs
+
+
+def nanmean_maps(maps: Sequence[np.ndarray]) -> np.ndarray:
+    """Pixel-wise mean of the finite values; NaN where no map has data."""
+    st = np.stack(maps, axis=0)
+    ok = np.isfinite(st)
+    n = ok.sum(axis=0)
+    total = np.where(ok, st, 0.0).sum(axis=0)
+    return np.where(n > 0, total / np.maximum(n, 1), np.nan).astype(np.float32)
+
+
 def reproject_bbox_window(
     tif_path: Path,
     dst_crs: str,
@@ -244,6 +276,24 @@ def reproject_bbox_window(
     return dst
 
 
+def mosaic_date(
+    tif_paths: Sequence[Path],
+    dst_crs: str,
+    dst_transform: Affine,
+    dst_shape: Tuple[int, int],
+) -> np.ndarray:
+    """Reproject every tile of one acquisition date onto the grid; later tiles fill pixels still empty."""
+    out: Optional[np.ndarray] = None
+    for tif in tif_paths:
+        arr = reproject_bbox_window(tif, dst_crs, dst_transform, dst_shape)
+        if out is None:
+            out = arr
+            continue
+        fill = ~np.all(out > 0, axis=0) & np.all(arr > 0, axis=0)
+        out[:, fill] = arr[:, fill]
+    return out
+
+
 def scan_bbox(
     bbox: Tuple[float, float, float, float],
     bundle_dir: Path,
@@ -252,6 +302,8 @@ def scan_bbox(
     max_candidates: int = 30,
     min_dates: int = 2,
     max_cloud_pct: float = MAX_CLOUD_PCT,
+    min_gap_days: int = MIN_GAP_DAYS,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
 ) -> List[Dict]:
     """Scan a WGS84 bbox across all overlapping non-winter GÖKTÜRK-2 scenes + CORONA + Itiner-e."""
     scenes = index_bundle(bundle_dir)
@@ -265,8 +317,6 @@ def scan_bbox(
     relevant = [s for s in overlapping if s.cloud <= max_cloud_pct]
     print(f"Scenes: {len(overlapping)} non-winter overlap the bbox, {len(overlapping) - len(relevant)} dropped "
           f"for cloud > {max_cloud_pct:g}%.")
-    if not relevant:
-        return []
 
     dst_crs = "EPSG:32636"
     x0, y0, x1, y1 = transform_bounds("EPSG:4326", dst_crs, min_lon, min_lat, max_lon, max_lat)
@@ -274,28 +324,40 @@ def scan_bbox(
     h = max(1, int(math.ceil((y1 - y0) / SCAN_PX_M)))
     dst_tf = Affine(SCAN_PX_M, 0.0, x0, 0.0, -SCAN_PX_M, y1)
 
-    z_ndvi_stack: List[np.ndarray] = []
-    z_luma_stack: List[np.ndarray] = []
-    used_dates: List[str] = []
-    seen_dates = set()
+    by_date: Dict[str, List[GokturkScene]] = {}
+    undated = 0
     for sc in relevant:
-        # Avoid stacking two scenes from the exact same date as "2 dates"
-        if sc.date in seen_dates:
+        if sc.month == 0:
+            undated += 1
             continue
-        tif = ensure_extracted(sc)
-        arr = reproject_bbox_window(tif, dst_crs, dst_tf, (h, w))
-        valid_frac = float(np.mean((arr[0] > 0) & (arr[3] > 0)))
-        if valid_frac < 0.05:
+        by_date.setdefault(sc.date, []).append(sc)
+    if undated:
+        print(f"Scenes: {undated} without a readable date skipped (cannot be placed in an epoch).")
+
+    # One mosaic per acquisition date, so adjacent tiles of the same pass all count.
+    dates: List[str] = []
+    z_ndvi_by_date: List[np.ndarray] = []
+    z_luma_by_date: List[np.ndarray] = []
+    for d in sorted(by_date):
+        tifs = [ensure_extracted(sc, cache_dir) for sc in by_date[d]]
+        arr = mosaic_date(tifs, dst_crs, dst_tf, (h, w))
+        if float(np.mean(np.all(arr > 0, axis=0))) < 0.05:
             continue
         idx = compute_gokturk_indices(arr)
-        z_ndvi_stack.append(robust_local_z(idx["NDVI"], blur_sigma_px=30.0))
-        z_luma_stack.append(robust_local_z(idx["BRIGHT"], blur_sigma_px=30.0))
-        used_dates.append(sc.date)
-        seen_dates.add(sc.date)
+        z_ndvi_by_date.append(robust_local_z(idx["NDVI"], blur_sigma_px=30.0))
+        z_luma_by_date.append(robust_local_z(idx["BRIGHT"], blur_sigma_px=30.0))
+        dates.append(d)
 
-    eff_min_dates = min(min_dates, len(z_ndvi_stack))
-    if eff_min_dates < 1:
-        return []
+    epochs = independent_epochs(dates, min_gap_days)
+    need = max(2, min_dates)
+    print(f"Dates: {len(dates)} usable, {len(epochs)} independent epochs (min gap {min_gap_days} d).")
+    if len(epochs) < need:
+        raise HuntError(
+            f"Only {len(epochs)} independent date epoch(s) cover this bbox (need >= {need}, min gap "
+            f"{min_gap_days} days). Single-season scoring was rejected in S7; add scenes from another year."
+        )
+    z_ndvi_stack = [nanmean_maps([z_ndvi_by_date[i] for i in ep]) for ep in epochs]
+    z_luma_stack = [nanmean_maps([z_luma_by_date[i] for i in ep]) for ep in epochs]
 
     net_n, abs_n, sign_n = unsigned_sign_pure_persistence(z_ndvi_stack)
     net_l, abs_l, sign_l = unsigned_sign_pure_persistence(z_luma_stack)
@@ -305,7 +367,7 @@ def scan_bbox(
     mean_abs = np.where(use_ndvi, abs_n, abs_l)
     dom_sign = np.where(use_ndvi, sign_n, sign_l)
 
-    blobs = extract_compact_blobs(net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=eff_min_dates)
+    blobs = extract_compact_blobs(net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=need)
 
     # Load spatial filters (Wikidata P11729 / OSM / Vici + Itiner-e 2025 + CORONA)
     inv_sites, _ = fetch_inventory(bbox)
@@ -352,7 +414,7 @@ def scan_bbox(
             "priority_score": score,
             "corona_abs_z": cor_z,
             "nearest_known_km": nearest_known_km,
-            "n_dates_available": len(used_dates),
+            "n_epochs": len(epochs),
             **b,
             **road_ann,
         })
@@ -366,13 +428,18 @@ def main() -> None:
     ap.add_argument("--bundle", type=Path, required=True, help="Directory of GÖKTÜRK-2 KML + LZMA zip scenes")
     ap.add_argument("--corona-dir", type=Path, default=None, help="Directory of 1968 CORONA GeoTIFFs")
     ap.add_argument("--bbox", type=str, required=True, help="min_lon,min_lat,max_lon,max_lat")
-    ap.add_argument("--min-dates", type=int, default=2)
+    ap.add_argument("--min-dates", type=int, default=2, help="independent epochs a blob must persist in (>= 2)")
+    ap.add_argument("--min-gap-days", type=int, default=MIN_GAP_DAYS, help="days between independent epochs")
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--show-local", action="store_true", help="Print decrypted local coords (never commit output)")
     args = ap.parse_args()
 
     bbox = tuple(float(x.strip()) for x in args.bbox.split(","))
-    cands = scan_bbox(bbox, args.bundle, args.corona_dir, max_candidates=args.top, min_dates=args.min_dates)
+    try:
+        cands = scan_bbox(bbox, args.bundle, args.corona_dir, max_candidates=args.top, min_dates=args.min_dates,
+                          min_gap_days=args.min_gap_days)
+    except HuntError as err:
+        raise SystemExit(f"Stopped: {err}")
     secret = os.getenv("COORD_SECRET", "")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -1,11 +1,23 @@
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
+from rasterio.transform import Affine
 
-from tools.local_25m_hunt import (
+sys.path.insert(0, str(Path(__file__).parent))
+from gk2_fixtures import PX, X0, Y0, UTM, bbox_lonlat, write_scene  # noqa: E402
+
+from pipeline.gokturk import ensure_extracted, index_bundle  # noqa: E402
+from tools.local_25m_hunt import (  # noqa: E402
+    HuntError,
     extract_compact_blobs,
+    independent_epochs,
+    mosaic_date,
     priority_rank_score,
     robust_local_z,
+    scan_bbox,
     unsigned_sign_pure_persistence,
 )
 
@@ -77,6 +89,40 @@ class TestLocal25mHunt(unittest.TestCase):
         arr[((xx - 64) ** 2 + (yy - 64) ** 2) <= 8 ** 2] = 0.6
         z = robust_local_z(arr, blur_sigma_px=20.0)
         self.assertGreater(float(z[64, 64]), 3.0)
+
+
+class TestLocal25mDates(unittest.TestCase):
+    def test_independent_epochs_need_180_days(self):
+        dates = ["2022-08-12", "2022-07-10", "2018-10-18", "2022-07-17", "2021-10-30"]
+        groups = [sorted(dates[i] for i in ep) for ep in independent_epochs(dates, 180)]
+        self.assertEqual(groups, [["2018-10-18"], ["2021-10-30"], ["2022-07-10", "2022-07-17", "2022-08-12"]])
+        self.assertEqual(len(independent_epochs(["2022-07-10", "2022-08-15"], 30)), 2)
+        self.assertEqual(len(independent_epochs(["2022-07-10", "2022-08-15"], 180)), 1)
+
+    def test_mosaic_date_fills_from_adjacent_tile(self):
+        with tempfile.TemporaryDirectory() as td:
+            b, cache = Path(td) / "bundle", Path(td) / "cache"
+            write_scene(b, "GKT2_A", "2022-07-10", X0, Y0, 40, 40)
+            write_scene(b, "GKT2_B", "2022-07-10", X0 + 100.0, Y0, 40, 40)
+            tifs = [ensure_extracted(sc, cache) for sc in index_bundle(b)]
+            tf = Affine(5.0, 0.0, X0, 0.0, -5.0, Y0 + 100.0)
+            one = mosaic_date(tifs[:1], UTM, tf, (20, 40))
+            both = mosaic_date(tifs, UTM, tf, (20, 40))
+            self.assertLess(float(np.mean(np.all(one > 0, axis=0))), 0.6)
+            self.assertGreater(float(np.mean(np.all(both > 0, axis=0))), 0.95)
+
+    def test_scan_stops_when_only_one_season(self):
+        with tempfile.TemporaryDirectory() as td:
+            b, cache = Path(td) / "bundle", Path(td) / "cache"
+            # A week apart: same crop season, one independent epoch only. An undated scene never counts.
+            write_scene(b, "GKT2_A", "2022-07-10", X0, Y0, 80, 80)
+            write_scene(b, "GKT2_B", "2022-07-17", X0, Y0, 80, 80)
+            write_scene(b, "GKT2_C", None, X0, Y0, 80, 80)
+            bbox = bbox_lonlat(X0 + 20, Y0 + 20, X0 + 180, Y0 + 180)
+            with self.assertRaises(HuntError):
+                scan_bbox(bbox, b, cache_dir=cache)
+            with self.assertRaises(HuntError):
+                scan_bbox(bbox, Path(td) / "empty", cache_dir=cache)
 
 
 if __name__ == "__main__":
