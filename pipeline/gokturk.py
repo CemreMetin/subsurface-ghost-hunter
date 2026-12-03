@@ -115,14 +115,16 @@ def parse_gokturk_kml(kml_path: Path) -> Optional[GokturkScene]:
 
 
 def index_bundle(bundle_dir: Path | str) -> List[GokturkScene]:
-    """Index all GÖKTÜRK-2 KML footprints in a bundle directory."""
+    """Index all GÖKTÜRK-2 KML footprints recursively in a bundle directory (deduped by stem)."""
     root = Path(bundle_dir)
     if not root.exists():
         return []
     scenes: List[GokturkScene] = []
-    for kml in sorted(root.glob("*.kml")):
+    seen: set[str] = set()
+    for kml in sorted(root.rglob("*.kml")):
         sc = parse_gokturk_kml(kml)
-        if sc is not None:
+        if sc is not None and sc.stem not in seen:
+            seen.add(sc.stem)
             scenes.append(sc)
     return scenes
 

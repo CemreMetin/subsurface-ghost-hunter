@@ -135,6 +135,15 @@ class TestGokturkFiles(unittest.TestCase):
             self.assertIsNotNone(z)
             self.assertGreater(z, 3.0)
 
+    def test_index_bundle_recurses_and_deduplicates_stems(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_scene(root / "bundle_a", "GKT2_DUP", "2022-07-10", X0, Y0, 20, 20)
+            write_scene(root / "bundle_b", "GKT2_DUP", "2022-07-10", X0, Y0, 20, 20)
+            write_scene(root / "bundle_b", "GKT2_NEW", "2023-08-15", X0, Y0, 20, 20)
+            scenes = index_bundle(root)
+            self.assertEqual([s.stem for s in scenes], ["GKT2_DUP", "GKT2_NEW"])
+
 
 if __name__ == "__main__":
     unittest.main()

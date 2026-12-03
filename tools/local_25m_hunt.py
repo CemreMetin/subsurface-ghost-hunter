@@ -141,9 +141,13 @@ def extract_compact_blobs(
     max_diam_m: float = MAX_DIAM_M,
     min_circ: float = MIN_CIRCULARITY,
     max_elong: float = MAX_ELONGATION,
+    allowed_sign: Optional[int] = None,
 ) -> List[Dict[str, float]]:
     """Extract compact circular/oval multi-date persistent blobs (rejecting linear/rectangular fields)."""
-    mask = ((net_count >= min_dates) & (mean_abs_z >= Z_THRESHOLD)).astype(np.uint8)
+    cond = (net_count >= min_dates) & (mean_abs_z >= Z_THRESHOLD)
+    if allowed_sign in (-1, 1):
+        cond &= dom_sign == allowed_sign
+    mask = cond.astype(np.uint8)
     # Clean 1-px noise without merging distinct mounds
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
@@ -158,7 +162,12 @@ def extract_compact_blobs(
         area = float(stats[lbl, cv2.CC_STAT_AREA])
         if area < min_area_px or area > max_area_px:
             continue
-        comp = (labels == lbl).astype(np.uint8)
+        x0_b = int(stats[lbl, cv2.CC_STAT_LEFT])
+        y0_b = int(stats[lbl, cv2.CC_STAT_TOP])
+        w_b = int(stats[lbl, cv2.CC_STAT_WIDTH])
+        h_b = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+        sub_lbl = labels[y0_b : y0_b + h_b, x0_b : x0_b + w_b]
+        comp = (sub_lbl == lbl).astype(np.uint8)
         contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
             continue
@@ -176,7 +185,8 @@ def extract_compact_blobs(
             continue
 
         cx, cy = float(centroids[lbl][0]), float(centroids[lbl][1])
-        ys, xs = np.where(labels == lbl)
+        ys_l, xs_l = np.where(sub_lbl == lbl)
+        ys, xs = ys_l + y0_b, xs_l + x0_b
         peak_z = float(np.max(mean_abs_z[ys, xs]))
         med_z = float(np.median(mean_abs_z[ys, xs]))
         max_dates = int(np.max(net_count[ys, xs]))
@@ -346,6 +356,7 @@ def scan_bbox(
     max_cloud_pct: float = MAX_CLOUD_PCT,
     min_gap_days: int = MIN_GAP_DAYS,
     cache_dir: Path = DEFAULT_CACHE_DIR,
+    dry_only: bool = True,
 ) -> List[Dict]:
     """Scan a WGS84 bbox across all overlapping non-winter GÖKTÜRK-2 scenes + CORONA + Itiner-e."""
     scenes = index_bundle(bundle_dir)
@@ -402,10 +413,16 @@ def scan_bbox(
     z_luma_stack = [nanmean_maps([z_luma_by_date[i] for i in ep]) for ep in epochs]
 
     per_channel = {}
+    channel_signs = {"NDVI": -1, "BRIGHT": 1} if dry_only else {"NDVI": None, "BRIGHT": None}
     for name, stack in (("NDVI", z_ndvi_stack), ("BRIGHT", z_luma_stack)):
         net, mean_abs, dom_sign = unsigned_sign_pure_persistence(stack)
-        per_channel[name] = extract_compact_blobs(net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=need)
+        per_channel[name] = extract_compact_blobs(
+            net, mean_abs, dom_sign, px_m=SCAN_PX_M, min_dates=need, allowed_sign=channel_signs[name]
+        )
     blobs = merge_channel_blobs(per_channel, SCAN_PX_M)
+    area_km2 = max((w * SCAN_PX_M * h * SCAN_PX_M) / 1e6, 1e-6)
+    print(f"Blobs ({'dry-only' if dry_only else 'all-sign'}): {len(blobs)} merged "
+          f"({len(blobs) / area_km2 * 100.0:.1f} / 100 km² across {area_km2:.1f} km²).")
 
     # Load spatial filters (Wikidata P11729 / OSM / Vici + Itiner-e 2025 + CORONA)
     inv_sites, statuses = fetch_inventory(bbox)
@@ -486,7 +503,25 @@ def scan_bbox(
     if wc_skipped:
         print(f"WorldCover unavailable for {wc_skipped} candidates; land-cover filter skipped for them.")
     candidates.sort(key=lambda c: c["priority_score"], reverse=True)
-    return candidates[:max_candidates]
+    top_cands = candidates[:max_candidates]
+
+    # L1 budget-capped rural positive control (rural WorldCover-clean covered sites found inside final top_cands)
+    rural_covered = []
+    for k in covered:
+        try:
+            kwc = landcover_fractions(k["lat"], k["lon"])
+        except DemError:
+            kwc = {}
+        if kwc.get("built_frac", 0.0) < 0.25 and kwc.get("water_frac", 0.0) < 0.20 and kwc.get("tree_frac", 0.0) < 0.40:
+            rural_covered.append(k)
+    budget_refound = sum(
+        any(distance_m(k["lat"], k["lon"], c["lat"], c["lon"]) <= REFOUND_RADIUS_M for c in top_cands)
+        for k in rural_covered
+    )
+    cand_density = len(top_cands) / area_km2 * 100.0
+    print(f"L1 bütçe içi pozitif kontrol (kırsal): {budget_refound}/{len(rural_covered)} "
+          f"(aday yoğunluğu {cand_density:.1f} / 100 km², n={len(top_cands)}).")
+    return top_cands
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -497,6 +532,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--min-dates", type=int, default=2, help="independent epochs a blob must persist in (>= 2)")
     ap.add_argument("--min-gap-days", type=int, default=MIN_GAP_DAYS, help="days between independent epochs")
     ap.add_argument("--top", type=int, default=20)
+    ap.add_argument("--allow-green", action="store_true", help="Include NDVI(+1) / BRIGHT(-1) blobs (default: dry-only)")
     ap.add_argument("--show-local", action="store_true", help="Print decrypted local coords (never commit output)")
     args = ap.parse_args(argv)
 
@@ -510,7 +546,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     bbox = tuple(float(x.strip()) for x in args.bbox.split(","))
     try:
         cands = scan_bbox(bbox, args.bundle, args.corona_dir, max_candidates=args.top, min_dates=args.min_dates,
-                          min_gap_days=args.min_gap_days)
+                          min_gap_days=args.min_gap_days, dry_only=not args.allow_green)
     except HuntError as err:
         raise SystemExit(f"Stopped: {err}")
 

@@ -88,6 +88,10 @@ class TestLocal25mHunt(unittest.TestCase):
         self.assertEqual(blobs[0]["sign"], -1)
         self.assertGreater(blobs[0]["circularity"], 0.7)
 
+        # allowed_sign=-1 keeps dry/negative mound, allowed_sign=+1 rejects it
+        self.assertEqual(len(extract_compact_blobs(net, abs_z, sign, px_m=5.0, min_dates=2, allowed_sign=-1)), 1)
+        self.assertEqual(len(extract_compact_blobs(net, abs_z, sign, px_m=5.0, min_dates=2, allowed_sign=1)), 0)
+
     def test_priority_rank_score_boosts_corona_road_and_station_window(self):
         base = priority_rank_score(2.8, 0.8, 2, None, 10.0, [], 1.0)
         boosted = priority_rank_score(2.8, 0.8, 2, 3.0, 0.5, ["Tracias"], 4.5)
