@@ -440,3 +440,45 @@ katmanı (CORONA 1968 ile yan yana) olarak kullanılır.
 3. **Operasyonel sonuç:** GÖKTÜRK-2 otomatik aday üretimi/skorlamasında **kullanılmayacak**; ancak 2.5 m görsel netliği
    (Kınık, Kızıl, Tepebağları, Faustinopolis) 10 m Sentinel-2'nin çok ötesinde olduğu için **triage'da 1968 CORONA ile
    yan yana 0-PU görsel doğrulama katmanı** olarak kullanılacak.
+
+## 2026-12-03 — Yerel 2.5 m Çok-Epoklu Avcı (L1) — ÖN KAYIT (canlı koşudan önce)
+
+**Soru:** `tools/local_25m_hunt.py`, GÖKTÜRK-2 L3B yığınında en az 2 bağımsız epokta aynı işaretle kalıcı, kompakt
+(40–320 m) anomalileri bulup bilinen yerleri kör olarak yeniden buluyor mu?
+
+**Sabit parametreler (koşudan önce donduruldu):**
+- Sahne: kış (Ara–Şub) hariç, bulut ≤ %10 (`MAX_CLOUD_PCT`). Aynı tarihin karoları tek mozaik.
+- Bağımsız epok: aynı epoğun ilk tarihinden ≥ 180 gün (`MIN_GAP_DAYS`); epok içi z-haritaları ortalanır; < 2 epok → dur.
+- z-haritası: 5 m ızgara, normalize konvolüsyon arka planı σ = 30 px (150 m), kenar desteği ≥ 0.9, medyan/MAD.
+- Kalıcılık: |z| ≥ 2.2, `net = |pos − neg| ≥ 2`, ortalama |z| yalnızca baskın işaretle uyuşan epoklar üzerinden ≥ 2.2.
+- Geometri: çap 40–320 m, dairesellik ≥ 0.35, uzama ≤ 2.4. NDVI ve BRIGHT ayrı çıkarılır, merkezler çapın yarısı
+  içindeyse birleştirilir.
+- **Öncelik skoru (eleme yapmaz):** `taban = med|z| × (0.6 + 0.4 × dairesellik) × (1 + 0.25 × (epok − 1))`;
+  `+ 0.5 × min(|CORONA ring_z|, 4)`; Roma yoluna ≤ 3 km ise `+ 0.6 × (1 − d/3)`; kayıp istasyon penceresi `+ 0.75`;
+  en yakın bilinen yere ≥ 3 km `+ 0.35`. Tek hard filtre WorldCover (yapı ≥ 0.25, su ≥ 0.20, ağaç ≥ 0.40).
+
+**Ölçüm:** Pozitif kontrol = yığının ≥ 2 epokla kapsadığı bilinen envanter yerlerinden kaçının 350 m içinde bir blob
+merkezi olduğu (WorldCover filtresi ve top-N kesiminden önce). Ayrıca aday sayısı / km² raporlanır.
+
+**Karar kuralı (taslak — canlı koşudan önce Cemre onaylayacak):** Pozitif kontrol kapsanan bilinen yerlerin
+≥ %50'sini bulmazsa dedektör otomatik aday üretimi için RED; yalnızca görsel triage katmanı olarak kalır.
+
+### L1 — Çevrimdışı enjeksiyon-geri kazanım (sentetik, `benchmarks/local25_injection.py`)
+2 × 2 km sentetik alan, 250 m parseller (her epokta yeniden çekilen ofset, σ = 1.5) + piksel gürültüsü (σ = 1), 3 epok,
+her çap için 10–20 sahne, tohum 2863. Kontrast piksel gürültüsü birimiyle.
+
+| Kontrast | σ arka plan | 40 m | 80 m | 120 m | 160 m | 240 m | 320 m | YP/km² |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 2 sd | 150 m | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0 |
+| 3 sd | 150 m | 0.00 | 0.20 | 0.25 | 0.20 | 0.05 | 0.10 | 0 |
+| 4 sd | 150 m | 0.00 | 0.60 | 0.40 | 0.70 | 0.30 | 0.10 | 0 |
+| 6 sd | 150 m | 0.00 | 1.00 | 1.00 | 1.00 | 0.90 | 0.20 | 0 |
+| 6 sd | 300 m | 0.00 | 1.00 | 1.00 | 1.00 | 0.90 | 0.90 | 0 |
+| 8 sd | 150 m | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.50 | 0 |
+| 8 sd | 300 m | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+
+**Okuma:** (1) Zincir piksel bazında eşikliyor (eşleşik filtre yok); güvenilir geri kazanım için disk kontrastı piksel
+gürültüsünün ~6 katı gerekiyor. (2) 40 m, 5 m ızgarada morfolojik açma + alan alt sınırı yüzünden hiç bulunmuyor:
+fiili alt sınır ~80 m. (3) σ = 150 m arka plan 320 m diskleri yutuyor (8 sd'de bile 0.50); σ = 300 m'de 0.90–1.00.
+(4) Bu sentetik alanda yanlış pozitif 0 (parseller dikdörtgen ve her epokta değişiyor); gerçek alan bunu garanti etmez.
+σ ve alt çap şimdilik değiştirilmedi; karar canlı pozitif kontrolden sonra verilecek.

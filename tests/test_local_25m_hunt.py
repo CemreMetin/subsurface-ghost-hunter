@@ -1,17 +1,19 @@
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
 from rasterio.transform import Affine
 
 sys.path.insert(0, str(Path(__file__).parent))
-from gk2_fixtures import PX, X0, Y0, UTM, bbox_lonlat, write_scene  # noqa: E402
+from gk2_fixtures import X0, Y0, UTM, bbox_lonlat, utm_to_lonlat, write_scene  # noqa: E402
 
 import tools.local_25m_hunt as hunt  # noqa: E402
 from pipeline.dem import DemError  # noqa: E402
@@ -177,14 +179,26 @@ class TestLocal25mScan(unittest.TestCase):
 
     def test_scan_stops_when_both_inventories_fail(self):
         down = {"wikidata": "network error (ConnectionError)", "osm": "HTTP 504", "vici": "skipped"}
-        with tempfile.TemporaryDirectory() as td,                 mock.patch.object(hunt, "fetch_inventory", return_value=([], down)):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(hunt, "fetch_inventory", return_value=([], down)),
+        ):
             with self.assertRaises(HuntError):
                 scan_bbox(bbox_lonlat(*self.BBOX_M), self._bundle(td), cache_dir=Path(td) / "c",
                           roads_path=Path(td) / "none.geojson")
 
     def test_scan_survives_worldcover_outage_and_finds_disc(self):
         ok = {"wikidata": "ok", "osm": "cached", "vici": "skipped"}
-        with tempfile.TemporaryDirectory() as td,                 mock.patch.object(hunt, "fetch_inventory", return_value=([], ok)),                 mock.patch.object(hunt, "landcover_fractions", side_effect=DemError("offline")):
+        lons, lats = utm_to_lonlat([X0 + 300.0, X0 + 5000.0], [Y0 + 300.0, Y0 + 5000.0])
+        sites = [dict(name="disc", lat=lats[0], lon=lons[0], source="wikidata", kind="site"),
+                 dict(name="off-swath", lat=lats[1], lon=lons[1], source="osm", kind="site")]
+        out = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as td,
+            contextlib.redirect_stdout(out),
+            mock.patch.object(hunt, "fetch_inventory", return_value=(sites, ok)),
+            mock.patch.object(hunt, "landcover_fractions", side_effect=DemError("offline")),
+        ):
             cands = scan_bbox(bbox_lonlat(*self.BBOX_M), self._bundle(td), cache_dir=Path(td) / "c",
                               roads_path=Path(td) / "none.geojson")
         self.assertTrue(cands)
@@ -192,6 +206,9 @@ class TestLocal25mScan(unittest.TestCase):
         self.assertIn("BRIGHT", top["channel"])
         self.assertEqual(top["n_epochs"], 2)
         self.assertGreater(top["diam_m"], 60.0)
+        self.assertTrue(top["status"].startswith("KNOWN"))
+        self.assertIn("bilinen 1 yerden 1 tanesi kör bulundu", out.getvalue())
+        self.assertIn("1 yer yığın kapsamı dışında", out.getvalue())
 
 
 class TestLocal25mMain(unittest.TestCase):
@@ -199,7 +216,11 @@ class TestLocal25mMain(unittest.TestCase):
 
     def test_main_stops_before_scanning_without_secret(self):
         env = {k: v for k, v in os.environ.items() if k != "COORD_SECRET"}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(hunt, "_load_dotenv"),                 mock.patch.object(hunt, "scan_bbox") as scan:
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(hunt, "_load_dotenv"),
+            mock.patch.object(hunt, "scan_bbox") as scan,
+        ):
             with self.assertRaises(SystemExit):
                 hunt.main(self.ARGS)
             os.environ["COORD_SECRET"] = "short"
@@ -212,7 +233,13 @@ class TestLocal25mMain(unittest.TestCase):
         cand = dict(lat=1.5, lon=2.5, cx=10.0, cy=20.0, status="UNLISTED", priority_score=3.0, diam_m=80.0,
                     circularity=0.8, persist_dates=2, sign=1, channel="NDVI", corona_abs_z=None, road_dist_km=None,
                     station_windows=[])
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"COORD_SECRET": secret}),                 mock.patch.object(hunt, "_load_dotenv"), mock.patch.object(hunt, "scan_bbox", return_value=[cand]),                 mock.patch.object(hunt, "OUT_DIR", Path(td)):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.dict(os.environ, {"COORD_SECRET": secret}),
+            mock.patch.object(hunt, "_load_dotenv"),
+            mock.patch.object(hunt, "scan_bbox", return_value=[cand]),
+            mock.patch.object(hunt, "OUT_DIR", Path(td)),
+        ):
             hunt.main(self.ARGS)
             rec = json.loads((Path(td) / "latest_candidates.json").read_text(encoding="utf-8"))[0]
         for key in ("lat", "lon", "cx", "cy"):

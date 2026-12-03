@@ -50,7 +50,7 @@ from pipeline.gokturk import (
     scenes_covering,
 )
 from pipeline.dem import DemError
-from pipeline.inventory import fetch_inventory, match_inventory
+from pipeline.inventory import distance_m, fetch_inventory, match_inventory
 from pipeline.roads import DEFAULT_CACHE as ROADS_CACHE
 from pipeline.roads import annotate_point, load_roads
 from pipeline.worldcover import landcover_fractions
@@ -67,6 +67,7 @@ Z_THRESHOLD = 2.2
 MAX_CLOUD_PCT = 10.0  # GÖKTÜRK-2 KML 'cloud' is a percentage
 # Scenes closer than this belong to the same crop/stubble season and are not independent evidence.
 MIN_GAP_DAYS = 180
+REFOUND_RADIUS_M = 350.0  # positive control: a known site counts as re-found if a blob centre is this close
 
 
 class HuntError(RuntimeError):
@@ -414,16 +415,32 @@ def scan_bbox(
             "every candidate would look UNLISTED. Retry when the network is back."
         )
     known_sites = [s for s in inv_sites if s.get("kind") == "site"]
+
+    # Blind positive control: every merged blob, before land-cover filtering and the top-N cut, against the
+    # known sites the stack covers on >= need epochs (a site off the swaths cannot be found).
+    blob_x = [x0 + (b["cx"] + 0.5) * SCAN_PX_M for b in blobs]
+    blob_y = [y1 - (b["cy"] + 0.5) * SCAN_PX_M for b in blobs]
+    blob_lon, blob_lat = transform(dst_crs, "EPSG:4326", blob_x, blob_y) if blobs else ([], [])
+    covered = []
+    if known_sites:
+        sx, sy = transform("EPSG:4326", dst_crs, [k["lon"] for k in known_sites], [k["lat"] for k in known_sites])
+        for site, x, y in zip(known_sites, sx, sy):
+            r, c = int((y1 - y) // SCAN_PX_M), int((x - x0) // SCAN_PX_M)
+            if 0 <= r < h and 0 <= c < w and sum(bool(np.isfinite(z[r, c])) for z in z_luma_stack) >= need:
+                covered.append(site)
+    refound = sum(
+        any(distance_m(k["lat"], k["lon"], la, lo) <= REFOUND_RADIUS_M for lo, la in zip(blob_lon, blob_lat))
+        for k in covered
+    )
+    print(f"Pozitif kontrol: bilinen {len(covered)} yerden {refound} tanesi kör bulundu "
+          f"(blob {REFOUND_RADIUS_M:.0f} m içinde; {len(known_sites) - len(covered)} yer yığın kapsamı dışında).")
     road_segs = load_roads(roads_path)
     corona_paths = sorted(corona_dir.glob("*.tif")) if (corona_dir and corona_dir.exists()) else []
 
     candidates: List[Dict] = []
     wc_skipped = 0
-    for b in blobs[: max_candidates * 4]:
-        ux = x0 + (b["cx"] + 0.5) * SCAN_PX_M
-        uy = y1 - (b["cy"] + 0.5) * SCAN_PX_M
-        lons, lats = transform(dst_crs, "EPSG:4326", [ux], [uy])
-        lon, lat = float(lons[0]), float(lats[0])
+    for b, lon, lat in list(zip(blobs, blob_lon, blob_lat))[: max_candidates * 4]:
+        lon, lat = float(lon), float(lat)
 
         try:
             wc = landcover_fractions(lat, lon)
