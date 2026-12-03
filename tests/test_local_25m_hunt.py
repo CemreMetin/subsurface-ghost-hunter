@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gk2_fixtures import PX, X0, Y0, UTM, bbox_lonlat, write_scene  # noqa: E402
 
 import tools.local_25m_hunt as hunt  # noqa: E402
+from pipeline.dem import DemError  # noqa: E402
 from core.crypto import decrypt_coords  # noqa: E402
 from pipeline.gokturk import ensure_extracted, index_bundle  # noqa: E402
 from tools.local_25m_hunt import (  # noqa: E402
@@ -154,6 +155,43 @@ class TestLocal25mDates(unittest.TestCase):
                 scan_bbox(bbox, b, cache_dir=cache)
             with self.assertRaises(HuntError):
                 scan_bbox(bbox, Path(td) / "empty", cache_dir=cache)
+
+
+def _mound_field(seed: int, size: int = 240) -> np.ndarray:
+    """Noisy field (2.5 m px) with a bright 120 m disc in the middle, the same on every date."""
+    rng = np.random.default_rng(seed)
+    f = rng.normal(200.0, 4.0, (size, size))
+    yy, xx = np.mgrid[0:size, 0:size]
+    f[np.hypot(xx - size / 2, yy - size / 2) <= 24] += 40.0
+    return f
+
+
+class TestLocal25mScan(unittest.TestCase):
+    def _bundle(self, td: str) -> Path:
+        b = Path(td) / "bundle"
+        write_scene(b, "GKT2_A", "2018-10-18", X0, Y0, 240, 240, field=_mound_field(1))
+        write_scene(b, "GKT2_B", "2022-07-10", X0, Y0, 240, 240, field=_mound_field(2))
+        return b
+
+    BBOX_M = (X0 + 10, Y0 + 10, X0 + 590, Y0 + 590)
+
+    def test_scan_stops_when_both_inventories_fail(self):
+        down = {"wikidata": "network error (ConnectionError)", "osm": "HTTP 504", "vici": "skipped"}
+        with tempfile.TemporaryDirectory() as td,                 mock.patch.object(hunt, "fetch_inventory", return_value=([], down)):
+            with self.assertRaises(HuntError):
+                scan_bbox(bbox_lonlat(*self.BBOX_M), self._bundle(td), cache_dir=Path(td) / "c",
+                          roads_path=Path(td) / "none.geojson")
+
+    def test_scan_survives_worldcover_outage_and_finds_disc(self):
+        ok = {"wikidata": "ok", "osm": "cached", "vici": "skipped"}
+        with tempfile.TemporaryDirectory() as td,                 mock.patch.object(hunt, "fetch_inventory", return_value=([], ok)),                 mock.patch.object(hunt, "landcover_fractions", side_effect=DemError("offline")):
+            cands = scan_bbox(bbox_lonlat(*self.BBOX_M), self._bundle(td), cache_dir=Path(td) / "c",
+                              roads_path=Path(td) / "none.geojson")
+        self.assertTrue(cands)
+        top = cands[0]
+        self.assertIn("BRIGHT", top["channel"])
+        self.assertEqual(top["n_epochs"], 2)
+        self.assertGreater(top["diam_m"], 60.0)
 
 
 class TestLocal25mMain(unittest.TestCase):

@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -152,14 +153,27 @@ def scenes_covering(
 
 
 def ensure_extracted(scene: GokturkScene, cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
-    """Lazily unpack a GÖKTÜRK-2 LZMA zip into cache_dir and return the .tif path."""
+    """
+    Lazily unpack the scene's .tif from its LZMA zip into cache_dir and return its path.
+
+    The tif is written to '.part' and renamed only when complete, so an interrupted 750 MB
+    extraction never leaves a truncated file that later runs would trust.
+    """
+    cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     tif = cache_dir / f"{scene.stem}.tif"
-    if not tif.exists():
-        if not scene.zip_path.exists():
-            raise FileNotFoundError(f"GÖKTÜRK-2 archive missing: {scene.zip_path}")
-        with zipfile.ZipFile(scene.zip_path) as zf:
-            zf.extractall(cache_dir)
+    if tif.exists():
+        return tif
+    if not scene.zip_path.exists():
+        raise FileNotFoundError(f"GÖKTÜRK-2 archive missing: {scene.zip_path}")
+    part = tif.with_name(tif.name + ".part")
+    with zipfile.ZipFile(scene.zip_path) as zf:
+        member = next((n for n in zf.namelist() if Path(n).name == tif.name), None)
+        if member is None:
+            raise FileNotFoundError(f"{tif.name} not found inside {scene.zip_path.name}")
+        with zf.open(member) as src, open(part, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+    part.replace(tif)
     return tif
 
 
@@ -186,7 +200,11 @@ def read_corona_chip(
     lat: float,
     half_m: float = 600.0,
 ) -> Tuple[Optional[np.ndarray], float]:
-    """Read a single-band float32 CORONA chip from the first GeoTIFF covering (lon, lat)."""
+    """
+    Read a single-band float32 CORONA chip (2 * half_m on a side) from the first GeoTIFF covering
+    (lon, lat). The point is moved into each file's own CRS, so geographic (CAST Atlas, EPSG:4326)
+    and projected (UTM) files both match; files without a CRS are skipped.
+    """
     dlat = half_m / 111320.0
     dlon = half_m / max(111320.0 * math.cos(math.radians(lat)), 1.0)
     for cp in corona_paths:
@@ -194,10 +212,15 @@ def read_corona_chip(
         if not p.exists():
             continue
         with rasterio.open(p) as ds:
-            b = ds.bounds
-            if not (b.left <= lon <= b.right and b.bottom <= lat <= b.top):
+            if ds.crs is None:
                 continue
-            win = from_bounds(lon - dlon, lat - dlat, lon + dlon, lat + dlat, ds.transform)
+            xs, ys = transform("EPSG:4326", ds.crs, [lon], [lat])
+            cx, cy = xs[0], ys[0]
+            hx, hy = (dlon, dlat) if ds.crs.is_geographic else (half_m, half_m)
+            b = ds.bounds
+            if not (b.left <= cx <= b.right and b.bottom <= cy <= b.top):
+                continue
+            win = from_bounds(cx - hx, cy - hy, cx + hx, cy + hy, ds.transform)
             arr = ds.read(1, window=win, boundless=True, fill_value=0).astype(np.float32)
             frac = float(np.mean(arr > 0)) if arr.size else 0.0
             if frac >= 0.5:

@@ -1,15 +1,25 @@
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
-from pipeline.gokturk import (
+sys.path.insert(0, str(Path(__file__).parent))
+from gk2_fixtures import X0, Y0, utm_to_lonlat, write_scene, write_tif  # noqa: E402
+
+from pipeline.gokturk import (  # noqa: E402
     compute_gokturk_indices,
+    ensure_extracted,
+    index_bundle,
     parse_gokturk_kml,
     point_in_polygon,
+    read_corona_chip,
     scenes_covering,
 )
+from tools.local_25m_hunt import corona_contrast_at  # noqa: E402
 
 SAMPLE_KML = """<?xml version="1.0" encoding="utf-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
@@ -75,6 +85,55 @@ class TestGokturk(unittest.TestCase):
         self.assertTrue(np.isclose(idx["NDVI"][32, 32], 0.5, atol=1e-4))
         self.assertTrue(np.isnan(idx["BRIGHT"][0, 0]))
         self.assertTrue(np.isfinite(idx["HP_TEX"][32, 32]))
+
+
+class TestGokturkFiles(unittest.TestCase):
+    def test_ensure_extracted_is_atomic_and_finds_member(self):
+        with tempfile.TemporaryDirectory() as td:
+            b, cache = Path(td) / "bundle", Path(td) / "cache"
+            write_scene(b, "GKT2_A", "2022-07-10", X0, Y0, 20, 20)
+            sc = index_bundle(b)[0]
+            with mock.patch("pipeline.gokturk.shutil.copyfileobj", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    ensure_extracted(sc, cache)
+            self.assertFalse((cache / "GKT2_A.tif").exists())  # an interrupted run leaves no trusted tif
+            tif = ensure_extracted(sc, cache)
+            self.assertTrue(tif.exists() and tif.stat().st_size > 0)
+
+            with zipfile.ZipFile(sc.zip_path, "w") as zf:
+                zf.writestr("other_name.tif", b"x")
+            sc2 = sc.__class__(**{**sc.__dict__, "stem": "GKT2_B", "zip_path": sc.zip_path})
+            with self.assertRaises(FileNotFoundError):
+                ensure_extracted(sc2, cache)
+
+    def test_read_corona_chip_matches_projected_and_geographic_files(self):
+        lons, lats = utm_to_lonlat([X0 + 600.0], [Y0 + 600.0])
+        lon, lat = lons[0], lats[0]
+        with tempfile.TemporaryDirectory() as td:
+            utm = write_tif(Path(td) / "corona_utm.tif", np.full((480, 480), 120, dtype=np.uint8), X0, Y0 + 1200.0,
+                            px=(2.5, 2.5))
+            chip, frac = read_corona_chip([utm], lon, lat, half_m=500.0)
+            self.assertIsNotNone(chip)
+            self.assertEqual(chip.shape, (400, 400))
+            self.assertGreater(frac, 0.99)
+
+            # Geographic, non-square in metres like the CAST Atlas files; bright 180 m disc on a dark field.
+            d = 2.4e-5
+            n = 1000
+            ys, xs = np.mgrid[0:n, 0:n]
+            plon = lon - n / 2 * d + (xs + 0.5) * d
+            plat = lat + n / 2 * d - (ys + 0.5) * d
+            dist = np.hypot((plon - lon) * 111320.0 * np.cos(np.radians(lat)), (plat - lat) * 111320.0)
+            rng = np.random.default_rng(1)
+            img = np.clip(rng.normal(80, 5, (n, n)), 1, 255).astype(np.uint8)
+            img[dist <= 90.0] = 160
+            geo = write_tif(Path(td) / "corona_geo.tif", img, lon - n / 2 * d, lat + n / 2 * d, crs="EPSG:4326",
+                            px=(d, d))
+            chip, _ = read_corona_chip([geo], lon, lat, half_m=500.0)
+            self.assertNotEqual(chip.shape[0], chip.shape[1])
+            _, z = corona_contrast_at([geo], lon, lat)
+            self.assertIsNotNone(z)
+            self.assertGreater(z, 3.0)
 
 
 if __name__ == "__main__":

@@ -49,6 +49,7 @@ from pipeline.gokturk import (
     read_gokturk_chip,
     scenes_covering,
 )
+from pipeline.dem import DemError
 from pipeline.inventory import fetch_inventory, match_inventory
 from pipeline.roads import DEFAULT_CACHE as ROADS_CACHE
 from pipeline.roads import annotate_point, load_roads
@@ -250,13 +251,15 @@ def priority_rank_score(
 
 def corona_contrast_at(corona_paths: Sequence[Path], lon: float, lat: float) -> Tuple[Optional[np.ndarray], Optional[float]]:
     """Return (1968 CORONA chip, |ring_z| contrast) if covered by a local CORONA GeoTIFF."""
-    chip, frac = read_corona_chip(corona_paths, lon, lat, half_m=500.0)
+    half_m = 500.0
+    chip, frac = read_corona_chip(corona_paths, lon, lat, half_m=half_m)
     if chip is None or frac < 0.6:
         return None, None
     h, w = chip.shape
-    px_m = 1000.0 / max(h, 1)
+    # CAST Atlas pixels are not square in metres (about 2.1 x 2.65 m at 38 N), so each axis gets its own size.
+    px_x, px_y = 2.0 * half_m / max(w, 1), 2.0 * half_m / max(h, 1)
     yy, xx = np.mgrid[0:h, 0:w]
-    r = np.hypot(xx - (w - 1) / 2.0, yy - (h - 1) / 2.0) * px_m
+    r = np.hypot((xx - (w - 1) / 2.0) * px_x, (yy - (h - 1) / 2.0) * px_y)
     core = (r <= 100.0) & (chip > 0)
     ring = (r >= 220.0) & (r <= 480.0) & (chip > 0)
     if not np.any(core) or not np.any(ring):
@@ -307,7 +310,7 @@ def reproject_bbox_window(
                 src_crs=src.crs,
                 dst_transform=dst_transform,
                 dst_crs=dst_crs,
-                resampling=Resampling.bilinear,
+                resampling=Resampling.average,  # 2.5 -> 5 m: average, bilinear would alias
                 src_nodata=0,
                 dst_nodata=0,
             )
@@ -404,19 +407,29 @@ def scan_bbox(
     blobs = merge_channel_blobs(per_channel, SCAN_PX_M)
 
     # Load spatial filters (Wikidata P11729 / OSM / Vici + Itiner-e 2025 + CORONA)
-    inv_sites, _ = fetch_inventory(bbox)
+    inv_sites, statuses = fetch_inventory(bbox)
+    if all(statuses.get(src) not in ("ok", "cached") for src in ("wikidata", "osm")):
+        raise HuntError(
+            f"Wikidata ({statuses.get('wikidata')}) and OSM ({statuses.get('osm')}) inventories both failed; "
+            "every candidate would look UNLISTED. Retry when the network is back."
+        )
     known_sites = [s for s in inv_sites if s.get("kind") == "site"]
     road_segs = load_roads(roads_path)
     corona_paths = sorted(corona_dir.glob("*.tif")) if (corona_dir and corona_dir.exists()) else []
 
     candidates: List[Dict] = []
+    wc_skipped = 0
     for b in blobs[: max_candidates * 4]:
         ux = x0 + (b["cx"] + 0.5) * SCAN_PX_M
         uy = y1 - (b["cy"] + 0.5) * SCAN_PX_M
         lons, lats = transform(dst_crs, "EPSG:4326", [ux], [uy])
         lon, lat = float(lons[0]), float(lats[0])
 
-        wc = landcover_fractions(lat, lon)
+        try:
+            wc = landcover_fractions(lat, lon)
+        except DemError:
+            wc_skipped += 1
+            wc = {}
         if wc.get("built_frac", 0.0) >= 0.25 or wc.get("water_frac", 0.0) >= 0.20 or wc.get("tree_frac", 0.0) >= 0.40:
             continue
 
@@ -453,6 +466,8 @@ def scan_bbox(
             **road_ann,
         })
 
+    if wc_skipped:
+        print(f"WorldCover unavailable for {wc_skipped} candidates; land-cover filter skipped for them.")
     candidates.sort(key=lambda c: c["priority_score"], reverse=True)
     return candidates[:max_candidates]
 
