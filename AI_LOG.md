@@ -61,3 +61,16 @@
   (decision rule still a draft for Cemre). Synthetic recovery: 80–240 m ≈ 1.0 at 6 sd contrast, 40 m never, 320 m
   0.2–0.5 at σ 150 m vs 0.9–1.0 at σ 300 m. Tests: 85 -> 99, offline.
 - Not done: no live scan, triage 4-panel view, v8 `top_n`, P3 items.
+
+## 2026-12-03 (Live L1 + Triage HD) — Antigravity — First Live 2.5 m Scans (`Z01`, `Z02`, `Z04`) & 4-Panel `triage.py` HD
+
+- `pipeline/gokturk.py`: `index_bundle()` now recurses (`rglob("*.kml")`) and deduplicates by stem across multi-bundle directories (30 unique GÖKTÜRK-2 L3B scenes + 16 CORONA 1968 GeoTIFFs in `aritalar/`).
+- `tools/local_25m_hunt.py`: added `dry_only=True` (`NDVI -1` / `BRIGHT +1` default, `--allow-green` opt-in), bbox-sliced component extraction (~4x faster on `Z04`: 413s -> 99.7s), and L1 budget-capped rural positive control printout.
+- Live L1 verdict (logged in `journal/research/results_ledger.md` + 3 anonymized galleries in `journal/personal/`):
+  - All-sign `Z01`/`Z04` flooded by `NDVI(+1)` irrigated orchards & valley springs.
+  - Dry-only `Z02` (`Tracias` corridor): blindly rediscovered `Sıraçakıl Han` at `#04` (`corZ=1.38`, `0.37 km` from Roman road; `1/2` rural budget recall @ 10.7/100 km²); `Z04` dry-only scored `0/9` inside top-30 budget -> combined `1/11` (`9%`) **L1 RED** as standalone optical generator, **GREEN** as 2.5 m + 1968 CORONA visual triage layer.
+- `triage.py`: wired 4-panel 2.5 m GÖKTÜRK-2 True RGB + 1968 CORONA + NDMI/NDVI + DEM/BRIGHT HD mode (`[h]` key + `HD 2.5m` button + `--bundle` / `LOCAL_25M_BUNDLE`), Itiner-e 2025 Roman road HUD info, local 30 m GLO-30 DEM relief fallback on Panel 4, and `.json` (`local25`) batch support.
+- Niğde 30/30 complete (0-PU V8.1 DEM + WorldCover + Itiner-e sweep across all 21 remaining `NIG` cells, `987 s`): 82 fresh deduplicated rural `UNLISTED` mounds saved to `data/v8_hunt/nigde_remaining_all_hd_triage.json` without overwriting `v81_tonight_master_batch.npz`.
+  - **Blind #1/82 Positive Control:** Candidate `#01` (`NIG-A4`, `15.7 m`, `prom 15.5`, `sd 1.0 m`) visually verified on HD satellite + 1968 CORONA and confirmed via TAY Projesi as **Çiller Höyük** (Ereğli/Konya, Neolithic–Byzantine tell surveyed by Mellaart, Güneri, and Maner 2014; absent from Wikidata, OSM, and Kültür Envanteri). Logged as blind 0-PU positive control; rejected in triage as already published in TAY.
+  - **0-PU AWS Sentinel-2 (`W2_dry`) + DEM Isolation Screen & 4-Champion 5-Year Audit:** Narrowed 82 mounds -> 13 finalists; 5-year (2021–2025) 6-band AWS S2 + Shi & Xu TCB/TCW audit confirmed 3 Tier-1 non-volcanic candidates (`F01` Bor Plain `5/5 yr` dry `NDMI -2.51 / BSI +2.01`, 4 stone-walled structures + 1968 CORONA; `F02` Sultansazlığı/Yeşilhisar paleoshoreline island + crown trenches + 1968 CORONA; `F07` Ereğli `5/5 yr` dry `NDMI -0.74 / BSI +0.60`, fixed ruins/cemetery cluster) and downgraded `F06` (Bövedin, `TCB -1.85 / TCW +2.93`, `0/5 yr` dry) as natural volcanic/tuff knoll.
+- Tests: 99 -> 102 offline tests passing.

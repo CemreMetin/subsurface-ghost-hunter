@@ -488,3 +488,23 @@ gürültüsünün ~6 katı gerekiyor. (2) 40 m, 5 m ızgarada morfolojik açma +
 fiili alt sınır ~80 m. (3) σ = 150 m arka plan 320 m diskleri yutuyor (8 sd'de bile 0.50); σ = 300 m'de 0.90–1.00.
 (4) Bu sentetik alanda yanlış pozitif 0 (parseller dikdörtgen ve her epokta değişiyor); gerçek alan bunu garanti etmez.
 σ ve alt çap şimdilik değiştirilmedi; karar canlı pozitif kontrolden sonra verilecek.
+
+### L1 — Canlı Sonuç (2026-12-03, 30 GÖKTÜRK-2 L3B + 16 CORONA 1968, 0 PU)
+
+| Bölge | Mod | Epok (≥180 g) | Alan (km²) | Ham blob / 100 km² | Bütçe içi kırsal pozitif kontrol | Not |
+|---|---|---:|---:|---:|---|---|
+| Z01 | all-sign | 3 | — | yüksek (`NDVI+1` seli) | 1/1 (`Bekçitepe`, yan bahçe) | Üst 30 sulanan bahçe/ağaç öbeği |
+| Z04 | all-sign | 3 | 677 | yüksek (`NDVI+1` seli) | 0/9 (`Gözlüpınar Çeşme` #03) | 30/30 `sign=+1` bahçe, kaynak, beyaz çatı |
+| Z02 | dry-only (`NDVI-1`/`BRIGHT+1`) | 2 | 281 | 21.7 | **1/2 (%50)** @ 10.7/100 km² | **`Sıraçakıl Han`** #04 kör bulundu (`corZ=1.38`, `Tracias`) |
+| Z04 | dry-only (`NDVI-1`/`BRIGHT+1`) | 3 | 700 | 48.4 | **0/9 (%0)** @ 4.3/100 km² | Ham 7/9 ama bütçe içi üst 30'u modern ahır/çatı ve kayalıklar doldurdu |
+
+**Karar (kilitli ön kayıt kuralına göre): RED (bağımsız otomatik aday üretici olarak).** Birleşik kuru-çekirdek bütçe içi
+kırsal pozitif kontrol **1/11 (%9 < %50)** ve Z04 ham yoğunluğu 48.4 / 100 km² (> 20). Görsel galeriler
+(`journal/personal/local25_Z01_first_light.png`, `local25_Z04_first_light.png`, `local25_Z02_dry_first_light.png`):
+1. `NDVI(+1)` kurak bozkırda neredeyse tamamen sulanan meyve/yonca bahçeleri ve dere içi kaynak ağaçları üretiyor.
+2. `dry-only` (`NDVI-1` + `BRIGHT+1`) bu seli kesip `Z02`'de **`Sıraçakıl Han`**'ı 1968 CORONA (`corZ=1.38`) + `Tracias`
+   Roma yolu penceresiyle birlikte #04'te yakaladı; ancak modern beyaz çiftlik/ahır çatıları ve çıplak dağ sırtları optik
+   skorda hâlâ alçak höyüklerin önüne geçiyor.
+3. **Operasyonel sonuç (net kazanç):** 2.5 m GÖKTÜRK-2 + 1968 CORONA yan yana görsel olarak modern ahırları (1968'de yok),
+   kayalık sırtları ve gerçek 1968-öncesi yapıları 1 saniyede ayırıyor → **`triage.py` 4-panelli 2.5 m HD + 1968 CORONA
+   görsel doğrulama katmanı** olarak doğrudan üretime alınıyor.
