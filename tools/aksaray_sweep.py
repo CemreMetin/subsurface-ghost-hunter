@@ -1,5 +1,5 @@
 """
-0-PU Aksaray (AKS, 20 cells) sweep and recheck.
+0-PU province sweep (any coverage_grid.json prefix, default AKS) and the Aksaray recheck.
 
   sweep    GLO-30 DEM plain mounds (peaks on WorldCover built-up/water masked before the search),
            WorldCover core veto (fails closed), open inventory (fails closed: a cell whose OSM or Wikidata
@@ -8,9 +8,10 @@
   recheck  No Sentinel-2. Re-asks the inventory for every cell (failed sources are retried, answered ones
            come from the cache), re-matches the saved finalists and runs the real WorldCover veto on them.
 
-Outputs go to the gitignored data/v8_hunt/ (sweep writes aksaray_v2_*, so the 2026-12-09 A### ranks stay valid). Coordinates are stored only encrypted
+Outputs go to the gitignored data/v8_hunt/ (AKS sweep writes aksaray_v2_*, so the 2026-12-09 A### ranks stay valid;
+other provinces write <province>_*, e.g. nevsehir_*). Coordinates are stored only encrypted
 with COORD_SECRET (read from .env) and never printed.
-Usage: python -m tools.aksaray_sweep sweep|recheck [--gk2-dir DIR]
+Usage: python -m tools.aksaray_sweep sweep|recheck [--province NEV] [--gk2-dir DIR]
 """
 import argparse
 import json
@@ -38,8 +39,6 @@ GRID = Path("data/coverage_grid.json")
 OUT_DIR = Path("data/v8_hunt")
 SHORTLIST = OUT_DIR / "aksaray_finalists_shortlist.json"
 RECHECKED = OUT_DIR / "aksaray_finalists_rechecked.json"
-# A new sweep never overwrites the shortlist whose A### ranks the triage logs and galleries refer to.
-SWEEP_SHORTLIST = OUT_DIR / "aksaray_v2_finalists_shortlist.json"
 GK2_DIR_ENV = "GK2_BUNDLE_DIR"
 
 WC_BUILT_MAX, WC_TREE_MAX, WC_WATER_MAX = 0.15, 0.20, 0.25
@@ -57,9 +56,20 @@ def is_mound_name(name: str) -> bool:
     return bool(MOUND_WORD.search(name or "")) and not BUILDING_WORD.search(name or "")
 
 
-def aks_cells() -> List[Dict]:
+def province(prefix: str) -> Dict:
     grid = json.loads(GRID.read_text(encoding="utf-8"))
-    return next(p["cells"] for p in grid["provinces"] if p["prefix"] == "AKS")
+    return next(p for p in grid["provinces"] if p["prefix"] == prefix)
+
+
+def aks_cells() -> List[Dict]:
+    return province("AKS")["cells"]
+
+
+def out_stem(prefix: str, name: str) -> str:
+    """File prefix of a sweep; AKS keeps aksaray_v2 so it never overwrites the shortlist the A### ranks refer to."""
+    if prefix == "AKS":
+        return "aksaray_v2"
+    return name.lower().translate(str.maketrans("çğıöşü", "cgiosu"))
 
 
 def dist_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -114,12 +124,13 @@ def finalist_score(c: Dict) -> Optional[float]:
     return round(dry + 0.35 * c["prominence_z"] + (0.5 if road is not None and road <= 3.0 else 0.0), 2)
 
 
-def sweep(gk2_dir: Optional[Path], secret: str) -> None:
+def sweep(gk2_dir: Optional[Path], secret: str, prefix: str = "AKS") -> Dict:
     t0 = time.time()
-    cells = aks_cells()
+    prov = province(prefix)
+    cells, stem = prov["cells"], out_stem(prefix, prov["province"])
     roads = load_roads()
     gk2 = index_bundle(gk2_dir) if gk2_dir and gk2_dir.exists() else []
-    print(f"AKS sweep: {len(cells)} cells, {len(roads)} road segments, {len(gk2)} GK2 scenes.", flush=True)
+    print(f"{prefix} sweep: {len(cells)} cells, {len(roads)} road segments, {len(gk2)} GK2 scenes.", flush=True)
     kept: List[Dict] = []
     controls: List[Dict] = []
     incomplete_cells = []
@@ -168,14 +179,15 @@ def sweep(gk2_dir: Optional[Path], secret: str) -> None:
             finalists.append({**c, "priority_score": score, "status": c["status"].replace("UNLISTED", "S2_DRY_PASS")})
     finalists.sort(key=lambda c: -c["priority_score"])
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "aksaray_v2_all_hd_triage.json").write_text(json.dumps(public, indent=2, ensure_ascii=False), "utf-8")
-    SWEEP_SHORTLIST.write_text(json.dumps(finalists, indent=2, ensure_ascii=False), encoding="utf-8")
+    (OUT_DIR / f"{stem}_all_hd_triage.json").write_text(json.dumps(public, indent=2, ensure_ascii=False), "utf-8")
+    (OUT_DIR / f"{stem}_finalists_shortlist.json").write_text(json.dumps(finalists, indent=2, ensure_ascii=False), encoding="utf-8")
     summary = dict(cells=len(cells), inventory_incomplete_cells=incomplete_cells,
                    positive_controls=summarise_controls(controls), clean_rural=len(public),
                    finalists=len(finalists), finalists_with_gk2=sum(c["gk2_count"] > 0 for c in finalists),
                    elapsed_s=round(time.time() - t0, 1))
-    (OUT_DIR / "aksaray_v2_sweep_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), "utf-8")
+    (OUT_DIR / f"{stem}_sweep_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), "utf-8")
     print(json.dumps(summary, indent=2, ensure_ascii=False), flush=True)
+    return summary
 
 
 def summarise_controls(controls: List[Dict]) -> Dict:
@@ -224,13 +236,14 @@ def recheck(secret: str) -> List[Dict]:
 def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=("sweep", "recheck"))
+    ap.add_argument("--province", default="AKS", help="coverage_grid.json prefix for sweep (AKS, NEV, ...)")
     ap.add_argument("--gk2-dir", type=Path, default=None, help=f"GÖKTÜRK-2 KML + zip bundle (default: ${GK2_DIR_ENV})")
     args = ap.parse_args(argv)
     _load_dotenv()
     secret = require_secret(os.environ.get("COORD_SECRET", "").strip(), "COORD_SECRET")
     if args.mode == "sweep":
         env_dir = os.environ.get(GK2_DIR_ENV, "").strip()
-        sweep(args.gk2_dir or (Path(env_dir) if env_dir else None), secret)
+        sweep(args.gk2_dir or (Path(env_dir) if env_dir else None), secret, args.province)
     else:
         recheck(secret)
 

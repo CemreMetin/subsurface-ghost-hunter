@@ -179,7 +179,7 @@ class GhostTriageUI:
         batch_name = os.path.basename(self.npz_path)
         suffix = {"mound": "mounds", "local25": "local25"}.get(self.mode, "ghosts")
         seen = set()
-        for label in ("verified", "rejected", "flagged"):
+        for label in ("verified", "rejected", "flagged", "known_positive_control"):
             csv_path = os.path.join(self.log_dir, f"{label}_{suffix}.csv")
             if os.path.exists(csv_path) and os.path.getsize(csv_path) > 0:
                 try:
@@ -642,7 +642,7 @@ class GhostTriageUI:
             return
         batch_name = os.path.basename(self.npz_path)
         suffix = {"mound": "mounds", "local25": "local25"}.get(self.mode, "ghosts")
-        for label in ("verified", "rejected", "flagged"):
+        for label in ("verified", "rejected", "flagged", "known_positive_control"):
             rows = [rec for rec in self.decisions.values() if rec["decision"] == label]
             if not rows:
                 continue

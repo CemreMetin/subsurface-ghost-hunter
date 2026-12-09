@@ -107,7 +107,7 @@ def audit_one(c: Dict, label: str, lat: float, lon: float) -> Dict:
     )
 
 
-def plot(rows: List[Dict], chips: List[Optional[np.ndarray]], dems: List[np.ndarray]) -> None:
+def plot(rows: List[Dict], chips: List[Optional[np.ndarray]], dems: List[np.ndarray], out_png: Path = OUT_PNG) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -148,8 +148,8 @@ def plot(rows: List[Dict], chips: List[Optional[np.ndarray]], dems: List[np.ndar
         ax_row[3].set_title(f"GLO-30 | h={r['height_m']} m iso={r['iso_frac']:.2f} slope={r['max_slope_deg']}°", **title)
     fig.suptitle("5-year (2021-2025) 0-PU Sentinel-2 + 2.5 m GK2 + GLO-30 audit", color="#58a6ff", fontsize=13)
     plt.tight_layout(rect=[0, 0, 1, 0.955])
-    OUT_PNG.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(OUT_PNG, dpi=150, facecolor="#0d1117")
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_png, dpi=150, facecolor="#0d1117")
     plt.close(fig)
 
 
@@ -158,6 +158,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("targets", nargs="+", help="coord_hash prefix, optionally =LABEL")
     ap.add_argument("--gk2-dir", type=Path, default=None, help="GÖKTÜRK-2 bundle (default: $GK2_BUNDLE_DIR)")
     ap.add_argument("--shortlist", type=Path, default=SHORTLIST)
+    ap.add_argument("--out", type=Path, default=OUT_JSON, help="audit JSON; the figure goes to journal/personal/<stem>.png")
     args = ap.parse_args(argv)
     _load_dotenv()
     secret = require_secret(os.environ.get("COORD_SECRET", "").strip(), "COORD_SECRET")
@@ -179,10 +180,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         rows.append(r)
         chips.append(chip)
         dems.append(load_dem((lon - dlon, lat - dlat, lon + dlon, lat + dlat))[0])
-    plot(rows, chips, dems)
-    OUT_JSON.write_text(json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
+    out_png = OUT_PNG.with_name(args.out.stem + ".png")
+    plot(rows, chips, dems, out_png)
+    args.out.write_text(json.dumps([{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
                                    indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Saved {OUT_JSON} and {OUT_PNG}", flush=True)
+    print(f"Saved {args.out} and {out_png}", flush=True)
 
 
 if __name__ == "__main__":

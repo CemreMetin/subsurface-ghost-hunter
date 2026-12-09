@@ -75,5 +75,43 @@ class TestRecheck(unittest.TestCase):
                     self.assertNotIn(raw, text)
 
 
+class TestProvinceSweep(unittest.TestCase):
+    def test_out_stem(self):
+        self.assertEqual(sw.out_stem("AKS", "Aksaray"), "aksaray_v2")
+        self.assertEqual(sw.out_stem("NEV", "Nevşehir"), "nevsehir")
+        self.assertEqual(sw.out_stem("NIG", "Niğde"), "nigde")
+
+    def test_nev_sweep_writes_province_files_without_raw_coords(self):
+        grid = dict(provinces=[dict(prefix="AKS", province="Aksaray", cells=[]),
+                               dict(prefix="NEV", province="Nevşehir", cells=[dict(code="NEV-A1", bbox=[34.5, 38.5, 34.75, 38.75])])])
+        mound = dict(height_m=5.0, plain_sd_m=1.0, prominence_z=4.0, max_slope_deg=6.0, dome_px=40, elongation=1.2)
+        mounds = [dict(lat=38.61, lon=34.61, **mound), dict(lat=38.62, lon=34.62, **mound), dict(lat=38.63, lon=34.63, **mound)]
+        sites = [dict(name="Deneme Höyük", lat=38.6201, lon=34.62, source="osm", kind="site")]
+        wc = lambda lat, lon: {**RURAL, "built_frac": 0.9} if abs(lat - 38.63) < 1e-6 else RURAL
+        s2 = dict(s2_n=8, s2_bsi_z=1.5, s2_ndmi_z=-1.0, s2_dry_score=1.25, s2_bright_core=0.15)
+        with tempfile.TemporaryDirectory() as td:
+            gpath = Path(td) / "grid.json"
+            gpath.write_text(json.dumps(grid), encoding="utf-8")
+            with mock.patch.object(sw, "GRID", gpath), mock.patch.object(sw, "OUT_DIR", Path(td)), \
+                    mock.patch.object(sw, "load_roads", return_value=[]), \
+                    mock.patch.object(sw, "find_plain_mounds", return_value=mounds), \
+                    mock.patch.object(sw, "fetch_inventory", return_value=(sites, {"wikidata": "ok", "osm": "ok"})), \
+                    mock.patch.object(sw, "landcover_fractions", side_effect=wc), \
+                    mock.patch.object(sw, "annotate_point", return_value={"road_dist_km": 1.0}), \
+                    mock.patch.object(sw, "dem_isolation", return_value=0.9), \
+                    mock.patch.object(sw, "s2_dry_screen", return_value=s2), \
+                    mock.patch("builtins.print") as printed:
+                summary = sw.sweep(None, SECRET, "NEV")
+            self.assertEqual((summary["cells"], summary["clean_rural"], summary["finalists"]), (1, 1, 1))
+            self.assertEqual(summary["positive_controls"]["mounds"], ["Deneme Höyük"])
+            names = sorted(p.name for p in Path(td).glob("nevsehir_*.json"))
+            self.assertEqual(names, ["nevsehir_all_hd_triage.json", "nevsehir_finalists_shortlist.json",
+                                     "nevsehir_sweep_summary.json"])
+            logged = " ".join(str(a) for c in printed.call_args_list for a in c.args)
+            for text in [logged] + [(Path(td) / n).read_text(encoding="utf-8") for n in names]:
+                for raw in ("38.61", "34.61", "38.62"):
+                    self.assertNotIn(raw, text)
+
+
 if __name__ == "__main__":
     unittest.main()
