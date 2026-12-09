@@ -35,7 +35,7 @@ from benchmarks.injection_recovery import _load_dotenv
 from core.crypto import coord_hash, encrypt_coords, require_secret
 from pipeline.dem import CORE_M, RING_M, DemError, find_plain_mounds
 from pipeline.grid import parse_bbox
-from pipeline.inventory import fetch_inventory, match_inventory
+from pipeline.inventory import fetch_inventory, match_inventory, unlisted_status
 from pipeline.worldcover import landcover_fractions
 
 OUT_DIR = Path("data/v8_hunt")
@@ -172,11 +172,11 @@ def zero_pu_vetos(m: Dict) -> Optional[str]:
     """Vetos that need no Sentinel-2: inventory, WorldCover, OSM points and DEM height. None = clean."""
     if m.get("inventory"):
         return "KNOWN_INVENTORY"
-    if m.get("wc_built", 0.0) >= WC_BUILT_FRAC:
+    if (m.get("wc_built") or 0.0) >= WC_BUILT_FRAC:  # None when WorldCover was down: no veto, as for NaN
         return "BUILT_WC"
-    if m.get("wc_tree", 0.0) >= WC_TREE_FRAC:
+    if (m.get("wc_tree") or 0.0) >= WC_TREE_FRAC:
         return "TREE_WC"
-    if m.get("wc_water", 0.0) >= WC_WATER_FRAC:
+    if (m.get("wc_water") or 0.0) >= WC_WATER_FRAC:
         return "WATER_WC"
     if m.get("quarry"):
         return "QUARRY"
@@ -441,7 +441,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                               max_plain_sd_m=args.max_plain_sd, max_slope_deg=args.max_slope, top_n=None,
                               min_dome_px=args.min_dome_px, max_elongation=args.max_elongation)
     mounds = every[: args.top_n]
-    sites, _ = fetch_inventory(bbox)
+    sites, inv_statuses = fetch_inventory(bbox)
     known = [s for s in sites if s.get("kind") == "site"]
     for m in mounds:
         m["hash_id"] = coord_hash(m["lat"], m["lon"], salt)[:16]
@@ -459,7 +459,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 wc = {}
             m.update(wc_built=wc.get("built_frac"), wc_tree=wc.get("tree_frac"),
                      wc_water=wc.get("water_frac"), wc_rural=wc.get("rural_frac"))
-        m["status"] = zero_pu_vetos(m) or "UNLISTED"
+        m["status"] = zero_pu_vetos(m) or unlisted_status(inv_statuses)
 
     refound = sum(any(match_inventory(m["lat"], m["lon"], [s], INVENTORY_RADIUS_M) for m in mounds) for s in known)
     counts: Dict[str, int] = {}

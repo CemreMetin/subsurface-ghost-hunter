@@ -9,7 +9,7 @@ from unittest import mock
 import requests
 
 from pipeline import inventory
-from pipeline.inventory import distance_m, fetch_inventory, match_inventory
+from pipeline.inventory import distance_m, fetch_inventory, match_inventory, unlisted_status
 
 BBOX = (34.0, 38.0, 34.2, 38.2)
 
@@ -109,6 +109,35 @@ class TestInventory(unittest.TestCase):
         self.assertIsNone(match_inventory(38.11, 34.1, sites))  # ~1.1 km away: UNLISTED
         self.assertIsNone(match_inventory(38.12, 34.02, sites))  # the quarry is not a site
         self.assertEqual(match_inventory(38.12, 34.02, sites, kinds=("quarry",))["source"], "osm")
+
+    def test_osm_cell_retried_as_quarters_and_deduplicated(self) -> None:
+        bbox = (34.0, 38.0, 34.2, 38.2)
+        shared = dict(name="Deneme Höyük", lat=38.1, lon=34.1, source="osm", kind="site", kulturenvanteri_id="")
+
+        def once(b, _t):
+            if b == bbox:
+                return None, "HTTP 502"
+            return [shared, dict(shared, name=f"q{b[0]:.1f}{b[1]:.1f}", lat=b[1] + 0.01)], "ok"
+
+        with mock.patch.object(inventory, "_osm_inventory_once", side_effect=once):
+            recs, status = inventory.fetch_osm_inventory(bbox)
+            self.assertEqual(status, "ok")
+            self.assertEqual(len(recs), 5)  # 4 quarter-only records + the shared way once
+            self.assertEqual(inventory.fetch_osm_inventory(bbox, splits=0), (None, "HTTP 502"))
+
+        def quarter_down(b, _t):
+            return (None, "HTTP 504") if b != bbox and b[:2] == (34.0, 38.0) else once(b, _t)
+
+        with mock.patch.object(inventory, "_osm_inventory_once", side_effect=quarter_down):
+            recs, status = inventory.fetch_osm_inventory(bbox)
+            self.assertIsNone(recs)
+            self.assertIn("HTTP 502", status)
+
+    def test_unlisted_only_when_required_sources_answered(self) -> None:
+        self.assertEqual(unlisted_status({"wikidata": "ok", "osm": "cached", "vici": "skipped"}), "UNLISTED")
+        self.assertEqual(unlisted_status({"wikidata": "ok", "osm": "HTTP 502"}), "INVENTORY_INCOMPLETE")
+        self.assertEqual(unlisted_status({"wikidata": "cached"}), "INVENTORY_INCOMPLETE")
+        self.assertEqual(unlisted_status({}), "INVENTORY_INCOMPLETE")
 
     def test_distance_is_metric(self) -> None:
         self.assertAlmostEqual(distance_m(38.0, 34.0, 38.0, 34.01), 877.3, delta=1.0)

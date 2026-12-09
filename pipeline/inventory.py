@@ -87,7 +87,25 @@ def _osm_kind(tags: Dict) -> Optional[str]:
     return None
 
 
-def fetch_osm_inventory(bbox: Bbox, timeout_s: int = 60) -> Tuple[Optional[List[Dict]], str]:
+def fetch_osm_inventory(bbox: Bbox, timeout_s: int = 60, splits: int = 1) -> Tuple[Optional[List[Dict]], str]:
+    """OSM records in bbox. A busy Overpass answers HTTP 502/504 for a whole ~25 km cell but serves its
+    quarters, so a failed call is retried as four quarter queries (splits times); all must answer."""
+    out, status = _osm_inventory_once(bbox, timeout_s)
+    if out is not None or splits <= 0:
+        return out, status
+    min_lon, min_lat, max_lon, max_lat = bbox
+    mx, my = (min_lon + max_lon) / 2.0, (min_lat + max_lat) / 2.0
+    merged: Dict[Tuple, Dict] = {}
+    for q in ((min_lon, min_lat, mx, my), (mx, min_lat, max_lon, my), (min_lon, my, mx, max_lat), (mx, my, max_lon, max_lat)):
+        part, part_status = fetch_osm_inventory(q, timeout_s, splits - 1)
+        if part is None:
+            return None, f"{status}; quarter retry {part_status}"
+        for r in part:  # a way crossing two quarters comes back from both
+            merged[(r["name"], round(r["lat"], 6), round(r["lon"], 6))] = r
+    return list(merged.values()), "ok"
+
+
+def _osm_inventory_once(bbox: Bbox, timeout_s: int) -> Tuple[Optional[List[Dict]], str]:
     min_lon, min_lat, max_lon, max_lat = bbox
     box = f"{min_lat},{min_lon},{max_lat},{max_lon}"
     query = (
@@ -156,6 +174,19 @@ def fetch_inventory(bbox: Bbox, cache_path: Path = INVENTORY_CACHE) -> Tuple[Lis
     for name in FETCHERS:
         print(f"Inventory {name}: {statuses[name]} ({len(entry.get(name, []))} records)")
     return [r for name in FETCHERS for r in entry.get(name, [])], statuses
+
+
+REQUIRED_SOURCES = ("wikidata", "osm")  # Vici is optional
+
+
+def inventory_complete(statuses: Dict[str, str]) -> bool:
+    """True only when every required source answered, so a miss really means UNLISTED (fail closed)."""
+    return all(statuses.get(src) in ("ok", "cached") for src in REQUIRED_SOURCES)
+
+
+def unlisted_status(statuses: Dict[str, str]) -> str:
+    """Label for a candidate no inventory record matched: UNLISTED, or INVENTORY_INCOMPLETE if a source failed."""
+    return "UNLISTED" if inventory_complete(statuses) else "INVENTORY_INCOMPLETE"
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

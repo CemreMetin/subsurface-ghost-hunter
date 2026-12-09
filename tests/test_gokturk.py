@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
+import rasterio
 
 sys.path.insert(0, str(Path(__file__).parent))
 from gk2_fixtures import X0, Y0, utm_to_lonlat, write_scene, write_tif  # noqa: E402
@@ -17,6 +18,7 @@ from pipeline.gokturk import (  # noqa: E402
     parse_gokturk_kml,
     point_in_polygon,
     read_corona_chip,
+    read_gokturk_chip,
     scenes_covering,
 )
 from tools.local_25m_hunt import corona_contrast_at  # noqa: E402
@@ -134,6 +136,40 @@ class TestGokturkFiles(unittest.TestCase):
             _, z = corona_contrast_at([geo], lon, lat)
             self.assertIsNotNone(z)
             self.assertGreater(z, 3.0)
+
+    def test_read_gokturk_chip_warps_geographic_scene_to_square_metric_pixels(self):
+        lons, lats = utm_to_lonlat([X0 + 600.0], [Y0 + 600.0])
+        lon, lat = lons[0], lats[0]
+        d = 2.1e-5  # like the 2019 EPSG:4326 tiles: about 1.8 m E-W but 2.3 m N-S
+        n = 1000
+        ys, xs = np.mgrid[0:n, 0:n]
+        plon = lon - n / 2 * d + (xs + 0.5) * d
+        plat = lat + n / 2 * d - (ys + 0.5) * d
+        dist = np.hypot((plon - lon) * 111320.0 * np.cos(np.radians(lat)), (plat - lat) * 111320.0)
+        band = np.where(dist <= 90.0, 900, 300).astype(np.int16)
+        with tempfile.TemporaryDirectory() as td:
+            geo = write_tif(Path(td) / "gk2_geo.tif", np.stack([band] * 4), lon - n / 2 * d, lat + n / 2 * d,
+                            crs="EPSG:4326", px=(d, d))
+            chip, frac = read_gokturk_chip(geo, lon, lat, half_m=500.0)
+            self.assertEqual(chip.shape, (4, 400, 400))
+            self.assertGreater(frac, 0.99)
+            disc = chip[0] > 600
+            rows, cols = np.nonzero(disc)
+            # A 90 m disc stays round on the 2.5 m grid: equal extent both ways, centred, right area.
+            self.assertLessEqual(abs((rows.max() - rows.min()) - (cols.max() - cols.min())), 2)
+            self.assertLessEqual(abs(rows.mean() - 199.5), 2.0)
+            self.assertLessEqual(abs(cols.mean() - 199.5), 2.0)
+            self.assertAlmostEqual(disc.sum() * 2.5 ** 2 / (np.pi * 90.0 ** 2), 1.0, delta=0.1)
+
+            utm = write_tif(Path(td) / "gk2_utm.tif", np.full((4, 480, 480), 300, dtype=np.int16), X0, Y0 + 1200.0)
+            self.assertEqual(read_gokturk_chip(utm, lon, lat, half_m=500.0)[0].shape, (4, 400, 400))
+
+            bare = Path(td) / "no_crs.tif"
+            with rasterio.open(bare, "w", driver="GTiff", width=8, height=8, count=4, dtype="int16") as ds:
+                ds.write(np.full((4, 8, 8), 300, dtype=np.int16))
+            chip, frac = read_gokturk_chip(bare, lon, lat)
+            self.assertEqual(frac, 0.0)
+            self.assertEqual(chip.size, 0)
 
     def test_index_bundle_recurses_and_deduplicates_stems(self):
         with tempfile.TemporaryDirectory() as td:

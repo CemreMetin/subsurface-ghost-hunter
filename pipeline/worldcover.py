@@ -1,13 +1,15 @@
 """0-PU land cover around a candidate from ESA WorldCover 2021 v200 (10 m, free on AWS Open Data)."""
 import math
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional, Sequence, Tuple
 
 import numpy as np
 import rasterio
+from rasterio.enums import Resampling
 from rasterio.merge import merge
+from rasterio.warp import reproject
 
-from pipeline.dem import cached_download, pad_bbox
+from pipeline.dem import DemError, cached_download, pad_bbox
 
 WC_URL = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/{name}"
 WC_CACHE = Path("data/worldcover_cache")
@@ -42,3 +44,42 @@ def landcover_fractions(lat: float, lon: float, r_core_m: float = 120.0, cache_d
     if vals.size == 0:
         return {k: float("nan") for k in CLASSES}
     return {k: float(np.isin(vals, v).mean()) for k, v in CLASSES.items()}
+
+
+def landcover_veto(wc: Dict[str, float], built_max: float, tree_max: float, water_max: float) -> Optional[str]:
+    """Reason a candidate fails the land-cover screen, or None. Missing or NaN fractions fail closed."""
+    for key, limit, reason in (("built_frac", built_max, "BUILT_WC"), ("water_frac", water_max, "WATER_WC"),
+                               ("tree_frac", tree_max, "TREE_WC")):
+        v = wc.get(key)
+        if v is None or not math.isfinite(v):
+            return "WC_UNAVAILABLE"
+        if v >= limit:
+            return reason
+    return None
+
+
+def nonrural_mask(transform: rasterio.Affine, shape: Tuple[int, int], classes: Sequence[int] = (50, 80, 90),
+                  min_share: float = 0.5, cache_dir: Path = WC_CACHE) -> np.ndarray:
+    """
+    True where at least min_share of a geographic grid cell (e.g. a GLO-30 pixel) is WorldCover built-up or
+    water. GLO-30 is a surface model, so roofs and shore steps look like mounds; masking them before the
+    peak search keeps them out of the candidate list. Raises DemError when a WorldCover tile is missing.
+    """
+    h, w = shape
+    west, north = transform.c, transform.f
+    east, south = west + transform.a * w, north + transform.e * h
+    names = {tile_name(y, x) for y in (south, north) for x in (west, east)}
+    paths = [cached_download(WC_URL.format(name=n), Path(cache_dir) / n) for n in sorted(names)]
+    if not all(paths):
+        raise DemError("WorldCover tile unavailable for the land-cover mask")
+    srcs = [rasterio.open(p) for p in paths]
+    try:
+        arr, tf = merge(srcs, bounds=(west, south, east, north), nodata=0)
+    finally:
+        for s in srcs:
+            s.close()
+    hit = np.isin(arr[0], classes).astype(np.float32)
+    share = np.zeros(shape, dtype=np.float32)
+    reproject(hit, share, src_transform=tf, src_crs="EPSG:4326", dst_transform=transform, dst_crs="EPSG:4326",
+              resampling=Resampling.average)
+    return share >= min_share

@@ -143,6 +143,7 @@ class TestVetos(unittest.TestCase):
         self.assertEqual(zero_pu_vetos(_mound(wc_water=0.25)), "WATER_WC")
         self.assertEqual(zero_pu_vetos(_mound(tower={"name": "pylon"})), "OSM_INFRA")
         self.assertIsNone(zero_pu_vetos(_mound(wc_built=float("nan"))))  # no WorldCover tile: no veto
+        self.assertIsNone(zero_pu_vetos(_mound(wc_built=None, wc_tree=None, wc_water=None)))  # WorldCover down
         self.assertEqual(run_mound_vetos(_mound(wc_tree=0.5, **self.real))[1], "TREE_WC")
 
     def test_inventory_quarry_infra_ephemeral(self) -> None:
@@ -176,7 +177,7 @@ class TestEndToEnd(unittest.TestCase):
         sites = [dict(name="Kara Höyük", lat=KNOWN_LAT + 0.001, lon=KNOWN_LON, source="wikidata", kind="site",
                       kulturenvanteri_id="777"), *extra_sites]
         with mock.patch.object(v8, "find_plain_mounds", side_effect=self._mounds) as finder, \
-                mock.patch.object(v8, "fetch_inventory", return_value=(sites, {})), \
+                mock.patch.object(v8, "fetch_inventory", return_value=(sites, {"wikidata": "ok", "osm": "ok"})), \
                 mock.patch.object(v8, "landcover_fractions", return_value=RURAL), \
                 mock.patch("pipeline.osm.fetch_osm_ways", return_value=([], "ok")), \
                 mock.patch("pipeline.cdse.CdseAuth", side_effect=AssertionError("CDSE must not be called")), \

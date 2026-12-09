@@ -76,6 +76,19 @@ class TestDemMounds(unittest.TestCase):
         self.assertLess(found[0]["plain_sd_m"], 1.0)
         self.assertGreater(found[0]["height_m"], 4.0)
 
+    def test_exclude_mask_drops_peak_on_masked_pixels(self) -> None:
+        z, tf, where, _ = _scene()
+        tlat, tlon = _latlon(tf, where["tell"])
+
+        def has_tell(ms):
+            return any(abs(m["lat"] - tlat) < 3 * ARCSEC and abs(m["lon"] - tlon) < 3 * ARCSEC for m in ms)
+
+        self.assertTrue(has_tell(find_mounds_in_array(z, tf)))
+        roof = np.zeros(z.shape, bool)
+        r, c = where["tell"]
+        roof[r - 4 : r + 5, c - 4 : c + 5] = True  # a built-up block over the top of the tell
+        self.assertFalse(has_tell(find_mounds_in_array(z, tf, exclude=roof)))
+
     def test_tile_names_follow_glo30_convention(self) -> None:
         self.assertEqual(tile_name(38, 34), "N38_00_E034_00")
         self.assertEqual(tile_name(-1, -71), "S01_00_W071_00")

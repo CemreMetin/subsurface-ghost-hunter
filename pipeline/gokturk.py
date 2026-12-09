@@ -23,11 +23,15 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 import rasterio
+from rasterio.enums import Resampling
+from rasterio.vrt import WarpedVRT
+from rasterio.transform import from_origin
 from rasterio.warp import transform
 from rasterio.windows import from_bounds
 
 BAND_R, BAND_G, BAND_B, BAND_NIR = 0, 1, 2, 3
 DEFAULT_CACHE_DIR = Path("data/gokturk2_cache")
+GK2_PX_M = 2.5  # L3 product grid; geographic scenes are warped onto it
 
 
 @dataclass(frozen=True)
@@ -185,12 +189,29 @@ def read_gokturk_chip(
     lat: float,
     half_m: float = 600.0,
 ) -> Tuple[np.ndarray, float]:
-    """Read a (4, H, W) float32 chip centred on (lon, lat) and return (chip, valid_fraction)."""
+    """
+    Read a (4, H, W) float32 chip centred on (lon, lat) and return (chip, valid_fraction).
+
+    Geographic scenes (some 2019 tiles are EPSG:4326) are warped to the point's UTM zone first, so every
+    chip has square metric pixels and the datum shift is handled by GDAL. A file without a CRS gives an
+    empty chip and 0.0 instead of failing.
+    """
     with rasterio.open(tif_path) as ds:
-        xs, ys = transform("EPSG:4326", ds.crs, [lon], [lat])
-        cx, cy = xs[0], ys[0]
-        win = from_bounds(cx - half_m, cy - half_m, cx + half_m, cy + half_m, ds.transform)
-        arr = ds.read(window=win, boundless=True, fill_value=0).astype(np.float32)
+        if ds.crs is None:
+            return np.zeros((4, 0, 0), dtype=np.float32), 0.0
+        if ds.crs.is_geographic:
+            utm = f"EPSG:{(32600 if lat >= 0 else 32700) + int((lon + 180.0) // 6.0) + 1}"
+            xs, ys = transform("EPSG:4326", utm, [lon], [lat])
+            n = int(round(2.0 * half_m / GK2_PX_M))
+            dst = from_origin(xs[0] - half_m, ys[0] + half_m, GK2_PX_M, GK2_PX_M)
+            with WarpedVRT(ds, crs=utm, transform=dst, width=n, height=n, nodata=0,
+                           resampling=Resampling.bilinear) as vrt:
+                arr = vrt.read().astype(np.float32)
+        else:
+            xs, ys = transform("EPSG:4326", ds.crs, [lon], [lat])
+            cx, cy = xs[0], ys[0]
+            win = from_bounds(cx - half_m, cy - half_m, cx + half_m, cy + half_m, ds.transform)
+            arr = ds.read(window=win, boundless=True, fill_value=0).astype(np.float32)
     valid = (arr[0] > 0) & (arr[1] > 0) & (arr[2] > 0) & (arr[3] > 0)
     frac = float(np.mean(valid)) if valid.size else 0.0
     return arr, frac

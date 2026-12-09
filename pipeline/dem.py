@@ -184,8 +184,12 @@ def find_mounds_in_array(
     max_elongation: float = 2.5,
     min_fill_ratio: float = 0.08,
     detrend: bool = False,
+    exclude: Optional[np.ndarray] = None,
 ) -> List[Dict]:
-    """Isolated plain mounds in a geographic (EPSG:4326) DEM array, strongest prominence first."""
+    """
+    Isolated plain mounds in a geographic (EPSG:4326) DEM array, strongest prominence first.
+    exclude (same shape as dem) marks pixels that may not hold a peak, e.g. built-up or water land cover.
+    """
     dem = dem.astype(np.float64)
     h, w = dem.shape
     lat0 = transform.f + transform.e * h / 2.0
@@ -209,6 +213,8 @@ def find_mounds_in_array(
     shortlist = peaks & (relief_approx >= 0.5 * min_height_m) & (relief_approx <= 1.5 * max_height_m)
     if not detrend:  # on a tilted fan the raw ring SD is the slope, not roughness
         shortlist &= ring_sd_approx <= 1.5 * max_plain_sd_m
+    if exclude is not None:
+        shortlist &= ~exclude
 
     ry, rx = (s // 2 for s in ring.shape)
     cy, cx = (s // 2 for s in core.shape)
@@ -270,10 +276,19 @@ def find_plain_mounds(
     max_elongation: float = 2.5,
     min_fill_ratio: float = 0.08,
     detrend: bool = False,
+    mask_landcover: bool = False,
 ) -> List[Dict]:
-    """Download (once) the GLO-30 tiles under bbox and return isolated plain mounds inside it."""
+    """
+    Download (once) the GLO-30 tiles under bbox and return isolated plain mounds inside it.
+    mask_landcover drops peaks on WorldCover built-up or water before the search (GLO-30 is a surface model).
+    """
     dem, transform = load_dem(pad_bbox(bbox, BBOX_PAD_M), cache_dir)
+    exclude = None
+    if mask_landcover:
+        from pipeline.worldcover import nonrural_mask  # worldcover imports this module
+
+        exclude = nonrural_mask(transform, dem.shape)
     return find_mounds_in_array(
         dem, transform, bbox, min_height_m=min_height_m, max_height_m=max_height_m, max_plain_sd_m=max_plain_sd_m,
         max_slope_deg=max_slope_deg, min_sep_m=min_sep_m, top_n=top_n, min_dome_px=min_dome_px,
-        max_elongation=max_elongation, min_fill_ratio=min_fill_ratio, detrend=detrend)
+        max_elongation=max_elongation, min_fill_ratio=min_fill_ratio, detrend=detrend, exclude=exclude)

@@ -8,7 +8,8 @@ import numpy as np
 import rasterio
 from rasterio.transform import from_origin
 
-from pipeline.worldcover import WC_URL, landcover_fractions, tile_name
+from pipeline.dem import DemError
+from pipeline.worldcover import WC_URL, landcover_fractions, landcover_veto, nonrural_mask, tile_name
 
 RES = 1.0 / 12000.0  # WorldCover pixel, ~9 m
 
@@ -56,6 +57,33 @@ class TestWorldCover(unittest.TestCase):
         # Shrinking the disc to 30 m keeps it inside the built-up/tree boundary columns only.
         small = landcover_fractions(38.0, 34.5 - 15 * RES, 30.0, self.cache)
         self.assertGreater(small["built_frac"], 0.9)
+
+    def test_landcover_veto_fails_closed(self) -> None:
+        rural = {"built_frac": 0.0, "tree_frac": 0.05, "water_frac": 0.0}
+        self.assertIsNone(landcover_veto(rural, 0.15, 0.20, 0.25))
+        self.assertEqual(landcover_veto({**rural, "built_frac": 0.4}, 0.15, 0.20, 0.25), "BUILT_WC")
+        self.assertEqual(landcover_veto({**rural, "water_frac": 0.3}, 0.15, 0.20, 0.25), "WATER_WC")
+        self.assertEqual(landcover_veto({**rural, "tree_frac": 0.3}, 0.15, 0.20, 0.25), "TREE_WC")
+        # The old sweep read wc.get("built") and NaN compares False: both must now veto, not pass.
+        self.assertEqual(landcover_veto({"built": 0.9}, 0.15, 0.20, 0.25), "WC_UNAVAILABLE")
+        self.assertEqual(landcover_veto({**rural, "built_frac": float("nan")}, 0.15, 0.20, 0.25), "WC_UNAVAILABLE")
+
+    def test_nonrural_mask_on_dem_grid(self) -> None:
+        n = 360  # 0.03 deg of WorldCover: west third built-up, a lake in the south-east corner
+        cls = np.full((n, n), 40, np.uint8)
+        cls[:, :120] = 50
+        cls[300:, 300:] = 80
+        top, left = 38.0, 34.5
+        self._tile(36, 33, top, left, cls)
+        arc = 1.0 / 3600.0  # GLO-30 grid over the same 0.03 deg square
+        tf = from_origin(left, top, arc, arc)
+        mask = nonrural_mask(tf, (108, 108), cache_dir=self.cache)
+        self.assertTrue(mask[:, :30].all())
+        self.assertFalse(mask[:80, 50:].any())
+        self.assertTrue(mask[95:, 95:].all())
+        (self.cache / tile_name(0.5, 10.5)).with_suffix(".missing").touch()  # known-absent tile, no download
+        with self.assertRaises(DemError):
+            nonrural_mask(from_origin(10.5, 1.0, arc, arc), (10, 10), cache_dir=self.cache)
 
     def test_missing_tile_gives_nan(self) -> None:
         for lat0 in (36,):

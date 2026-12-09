@@ -50,7 +50,7 @@ from pipeline.gokturk import (
     scenes_covering,
 )
 from pipeline.dem import DemError
-from pipeline.inventory import distance_m, fetch_inventory, match_inventory
+from pipeline.inventory import distance_m, fetch_inventory, match_inventory, unlisted_status
 from pipeline.roads import DEFAULT_CACHE as ROADS_CACHE
 from pipeline.roads import annotate_point, load_roads
 from pipeline.worldcover import landcover_fractions
@@ -491,7 +491,7 @@ def scan_bbox(
         candidates.append({
             "lat": lat,
             "lon": lon,
-            "status": f"KNOWN:{inv_match['name']}" if inv_match else "UNLISTED",
+            "status": f"KNOWN:{inv_match['name']}" if inv_match else unlisted_status(statuses),
             "priority_score": score,
             "corona_abs_z": cor_z,
             "nearest_known_km": nearest_known_km,
