@@ -74,3 +74,22 @@
   - **Blind #1/82 Positive Control:** Candidate `#01` (`NIG-A4`, `15.7 m`, `prom 15.5`, `sd 1.0 m`) visually verified on HD satellite + 1968 CORONA and confirmed via TAY Projesi as **Çiller Höyük** (Ereğli/Konya, Neolithic–Byzantine tell surveyed by Mellaart, Güneri, and Maner 2014; absent from Wikidata, OSM, and Kültür Envanteri). Logged as blind 0-PU positive control; rejected in triage as already published in TAY.
   - **0-PU AWS Sentinel-2 (`W2_dry`) + DEM Isolation Screen & 5-Year Audit:** Narrowed 82 mounds -> 13 finalists; 5-year (2021–2025) AWS S2 + Shi & Xu TCB/TCW audit: 3 Tier-1 non-volcanic candidates passed, 1 downgraded.
 - Tests: 99 -> 102 offline tests passing.
+
+## 2026-12-04 — Claude Opus 5.5 and Antigravity — Private review notes for one open candidate (no commit)
+
+- Built a one-page visual note for one open candidate (2.5 m GÖKTÜRK-2, DEM profile, inventory check) for private review by archaeologists. The note and its source imagery stay local and gitignored; nothing about the candidate's location is in this repo.
+- Local imagery folders reorganised; no code changes.
+
+## 2026-12-09 — Claude Opus 5.5 — Fail-closed inventory, province sweep, Nevşehir run (`35b4f73`, `c0be502`)
+
+- Fail-closed inventory and WorldCover veto: a cell whose inventory query fails is treated as unscanned, not empty.
+- `tools/aksaray_sweep.py --province`, `tools/champions_audit.py --out`, and a `known_positive_control` triage label.
+- 5-year audit of 7 Aksaray candidates and 1 Niğde candidate.
+- Nevşehir 16/16 cells: 177 clean rural → 54 finalists → 20 audited → 11 open candidates left.
+- Tests: 102 -> 114 offline tests passing.
+
+## 2026-12-10 — Claude Opus 5.5 — Nevşehir positive control and triage cleanup (no commit)
+
+- One Nevşehir finalist matched a known mound on the HGM atlas map (Kızılözhöyüğü, no pin in any open inventory). Logged as a blind positive control.
+- One Niğde candidate was downgraded after review and dropped from the open list.
+- Why Nevşehir found almost no inventory sites: the DEM finder only keeps domes on flat plains, and nearly all recorded sites there sit in rugged terrain.

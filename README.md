@@ -18,7 +18,7 @@ The rule is simple: free open data runs automatically in the cloud, coordinates 
 | Part | Project | What It Hunts | Open Data |
 | :---: | :--- | :--- | :--- |
 | **I** | [TESS Planet Hunter](https://github.com/CemreMetin/tess-planet-hunter) | Undiscovered exoplanets | NASA TESS |
-| **II** | **Subsurface Ghost Hunter** *(this repo)* | Ploughed mounds & buried Roman sites in Central Anatolia | GLO-30 DEM, Sentinel-2, Itiner-e, CORONA, GÖKTÜRK-2 |
+| **II** | **Subsurface Ghost Hunter** *(this repo)* | Low ploughed-mound & buried-structure candidates in Central Anatolia | GLO-30 DEM, Sentinel-2, Itiner-e, CORONA, GÖKTÜRK-2 |
 | **III** | [ZTF Shadow & Blindspot Hunter](https://github.com/CemreMetin/ztf-shadow-hunter) | Suddenly dimming stars & AI blind spots | ZTF / ALeRCE |
 
 ### Glossary (for the curious)
@@ -46,7 +46,8 @@ When I started, I assumed stacking 5 years of 10 m Sentinel-2 imagery would expo
 - **30 m global DEM works, up to a hard ceiling.** Switching to elevation-first (`V8.1`, free Copernicus GLO-30 30 m + ESA WorldCover 10 m + open inventories) cut false alarms to `0.18 / 100 km²` and blindly rediscovered 6 published Anatolian mounds and monuments down to `4.8 m` relief at 0 Sentinel-2 cost. Across 18 out-of-region cells, though, 30 m DEM tops out around `41–44%` recall. It misses low `<3.5 m` ploughed mounds and flat buried Roman settlements like Faustinopolis.
 - **Global August–September Sentinel-2 helps confirm, not discover.** In `S1` (0 PU via AWS `sentinel-cogs`), August–September all-scene medians separated unexcavated mounds from random fields (`AUC 0.745`), beating bare-soil filtering and winter windows.
 - **Single-date 2.5 m automated scoring also hits crop noise.** In `S7`, single-date 2.5 m GÖKTÜRK-2 scalar scores sat at chance (`AUC 0.51–0.53`) because one ploughed field looks just as sharp as a mound, and arid-steppe mounds like Kızıl Höyük flip sign (greener than the steppe around them, `−3.83`). Visually, though, 2.5 m GÖKTÜRK-2 paired with 1968 CORONA (~2.2 m) shows mound rings, citadel walls, and soil marks that are completely invisible at 10 m.
-- **The first full province sweep passed its blind test.** Across all 30 Niğde cells, the 0-PU elevation funnel kept 82 rural mounds missing from every open inventory. Ranked blind, `#1 / 82` turned out to be **Çiller Höyük** (Ereğli, Konya): a Neolithic–Byzantine tell recorded by archaeological surveys but absent from Wikidata, OSM and the online Kültür Envanteri. A handful of other unlisted candidates are being prepared for private review by archaeologists.
+- **The first full province sweep passed its blind test.** Across the remaining 21 Niğde cells, the 0-PU elevation funnel kept 82 rural mound candidates missing from every open inventory. Ranked blind, `#1 / 82` turned out to be **Çiller Höyük** (Ereğli, Konya): a Neolithic–Byzantine tell recorded by archaeological surveys but absent from Wikidata, OSM and the online Kültür Envanteri.
+- **Three provinces later, still 0 confirmed new sites.** The same funnel then ran over Aksaray (20 cells) and Nevşehir (16 cells). It found two more known mounds blind (Varavan Höyük, Kızılözhöyüğü). A third, Çağlak Höyük, turned out to be an open-inventory site that leaked through the first pass, so it doesn't count as a blind find. A few open candidates remain; they are candidate anomalies, and none is a site until someone checks it on the ground or with geophysics. Numbers and denominators: [`docs/results/AUDIT_SUMMARY.md`](docs/results/AUDIT_SUMMARY.md).
 - **Automated 2.5 m scanning is a triage tool, not a generator.** Live dry-only GÖKTÜRK-2 scans recovered `1 / 11` known sites (`9%`) inside a fixed false-alarm budget, so the 2.5 m layer is used to *look at* DEM candidates, not to find them.
 
 ---
@@ -72,7 +73,7 @@ flowchart TD
 - **Encrypted public repo (`core/crypto.py`):** Raw coordinates never enter Git. Candidate packs and logs are encrypted with a SHA-256 keystream keyed by `COORD_SECRET`, authenticated with an HMAC-SHA256 tag, and decrypted only locally during Sunday triage. It is standard-library only and deliberately simple; it is not a vetted cipher such as AES-GCM, so treat it as "keeps coordinates out of casual view", not as bank-grade security.
 - **Original V6 line scanner & byproducts (`pipeline/worker.py`):** Kept intact in the repo along with its paleochannel (`data/paleochannels.csv`) and subsurface spring (`data/subsurface_springs.csv`) outputs; the nightly line-scan schedule is paused after `S1`–`S6` proved its 10 m limit.
 
-### 2. Local 2.5 m Mode (Where Real Discovery Happens)
+### 2. Local 2.5 m Mode (High-Resolution Triage & Multi-Epoch Scans)
 You cannot push 5+ GB national satellite bundles or historical spy-satellite GeoTIFFs to GitHub Actions, and you don't need to. To break past the 10 m / 30 m wall locally, plug two high-resolution sources into `pipeline/gokturk.py`:
 
 1. **Your country's open 2.5 m national satellite:** In Turkey, **GÖKTÜRK-2 L3B** (2.5 m, 4-band R/G/B/NIR, orthorectified UTM) is free via e-Devlet (`gezgin.gov.tr`). Outside Turkey, swap in your own national or regional 2–5 m archive. `pipeline/gokturk.py` handles LZMA zip caching and exact rotated KML polygon matching (so diagonal swath corners never produce false nodata matches).
@@ -101,9 +102,10 @@ Never commit the bundle, the outputs, or anything printed with `--show-local`.
 
 Every failure, bug, blind test, and pre-registered experiment is documented in [`journal/`](journal/week01_calibration.md):
 
+- **[Audit Summary](docs/results/AUDIT_SUMMARY.md):** One page with every result so far and its denominator: Track A, the pre-registered experiments, the three-province sweep, and the triage counts.
 - **[Week 1 — The "125m Stadium Trap" & V1 → V4 Calibration](journal/week01_calibration.md):** First 96 km² Niğde sweep, why V1 returned 0 hits, and how `run_log.csv` exposed a 70 m RGB dilation blanket vetoing 67 of 70 windows.
 - **[Week 1 (Part II) — The Humbling Benchmark & Scientific Pivot](journal/week01_part2_scientific_pivot.md):** TESS-style Injection-Recovery benchmark (`benchmarks/injection_recovery.py`) catching V5 collapsing from `100%` to `0–12%` on realistic consolidated farmland, plus the Central Anatolian literature review.
-- **[Week 1 (Part IV) — Decision Log](journal/week01_part4_decision_log.md) & [Results Ledger (`S1`–`S7`)](journal/research/results_ledger.md):** 32 engineering decisions, the LLM blind test (why API LLMs were dropped), out-of-region DEM overfitting checks, and all 7 pre-registered experiments.
+- **[Week 1 (Part IV) — Decision Log](journal/week01_part4_decision_log.md) (Turkish) & [Results Ledger (`S1`–`S7`)](journal/research/results_ledger.md) (Turkish):** 32 engineering decisions, the LLM blind test (why API LLMs were dropped), out-of-region DEM overfitting checks, and all 7 pre-registered experiments.
 
 ---
 
@@ -125,7 +127,7 @@ Create a local `.env` file (gitignored) with a 16+ character `COORD_SECRET`:
 COORD_SECRET=your-secret-key-here
 ```
 
-### 2. Run the offline test suite (102 tests, zero network calls)
+### 2. Run the offline test suite (114 tests, zero network calls)
 ```bash
 PYTHONPATH=. python -m unittest discover -s tests -v
 ```
@@ -171,9 +173,12 @@ Under **Settings → Secrets and variables → Actions**, add `COORD_SECRET` (re
 │   └── worker.py                              # Cloud scanner worker
 ├── tools/
 │   ├── v8_mound_hunt.py                       # V8.1 elevation-first funnel (--stage dem | full)
+│   ├── aksaray_sweep.py                       # Province-wide 0-PU funnel sweep (--province)
+│   ├── champions_audit.py                     # 5-year Sentinel-2 + DEM audit of finalists
 │   └── local_25m_hunt.py                      # Local 2.5 m GÖKTÜRK-2 multi-date dry-only hunter
+├── docs/results/AUDIT_SUMMARY.md              # Coordinate-free summary of all results so far
 ├── journal/                                   # Field logs, decision log, research protocol & results ledger
-├── tests/                                     # 102 offline tests
+├── tests/                                     # 114 offline tests
 ├── triage.py                                  # Dark-mode Sunday keyboard reviewer
 ├── requirements-worker.txt                    # Lightweight CI dependencies
 └── requirements.txt                           # Full local environment
@@ -188,4 +193,5 @@ This project is strictly non-invasive remote sensing and citizen science. Coordi
 ## Credits
 - Satellite & elevation data: **ESA Copernicus Sentinel-2**, **Copernicus GLO-30 DEM**, **ESA WorldCover**, **AWS Open Data (`sentinel-cogs`)**, **CAST CORONA Atlas (CC BY-SA 4.0)**, and **GÖKTÜRK-2 L3B**.
 - Ancient road network: **Itiner-e 2025** (de Soto, Pažout, Brughmans et al., *Scientific Data*, CC BY 4.0).
-- Built with AI pair-programming via **Google Antigravity** and **Claude Code** (engineering log in [AI_LOG.md](AI_LOG.md)).
+- Part of the code and sweeps were run with AI coding assistants (see [AI_LOG.md](AI_LOG.md)); the research questions, decisions, interpretations, and mistakes are mine.
+- Author: Cemre Metin Karademir · [cemremetin.xyz](https://cemremetin.xyz) · ORCID [0009-0009-1407-9980](https://orcid.org/0009-0009-1407-9980). To cite this repo, see [`CITATION.cff`](CITATION.cff).

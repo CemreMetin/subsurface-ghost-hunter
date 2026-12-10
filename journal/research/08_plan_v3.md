@@ -12,7 +12,7 @@ sonra sadece kanıtlanan hat yalın biçimde otomatikleştirilir.
 | # | Adım | Durum |
 |---|---|---|
 | 0a | Gece çizgi taraması (Hat A) durduruldu — `gh workflow disable` (geri: `gh workflow enable "Nightly Subsurface Ghost Hunter"`) | ✅ 30 Kas |
-| 0b | Bor ovası yazarına (NÖHÜ) koordinatsız tanıtım maili — taslak `journal/research/09_mail_draft_bayer_altin.md`; **gönderen kullanıcı** | Taslak hazır |
+| 0b | Bölgede çalışan bir araştırmacıya koordinatsız tanıtım maili (taslak yerel, repoda yok); **gönderen kullanıcı** | Taslak hazır |
 | 1 | **Sinyal deneyi (S1):** AWS `sentinel-cogs` ile PU'suz, sahne bazlı; ayrık pencereler; yüzey durumuna koşullu kompozit; kazılmamış bilinen höyükler vs arka plan; ön kayıt deftere | Devam ediyor |
 | 2 | Höyük hattı iyileştirmesi: ~~ova kenarı modu (S5)~~ red, ~~FABDEM (S4, S6)~~ red, ~~spektral üretim/sıralama (S2, S3)~~ red/belirsiz; triage'da CORONA 1968 tek tuş ✅; kalan: `top_n` kaldır, jeoloji (MTA) maskesi | Kısmen |
 | 3 | Kalibrasyon: sabit yanlış-alarm bütçesi (≤1 aday / 100 km²) ile Recall@Fixed-FP; havzalar arası blok doğrulama | Sırada |

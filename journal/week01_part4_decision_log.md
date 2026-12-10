@@ -8,7 +8,7 @@ Format: **Soru → Teşhis → Karar → Neden.** ⚡ işaretliler kırılma nok
 ---
 
 ## 1. "Nerelere bakalım, ihtimalimiz ne?"
-- **Teşhis:** Uydu doğrulamasını geçen 6 aday triage'da 6/6 reddedilmişti. Sistem bilinen 6 yeri ipucu verilmeden tekrar bulmuştu (Kınık, Karahöyük, Zencirli, Tyana su kemeri, Limnae, Aşlama), yani dedektör çalışıyordu; ama en çok araştırılmış çekirdek ovalar doymuş görünüyordu.
+- **Teşhis:** Uydu doğrulamasını geçen 6 aday triage'da 6/6 reddedilmişti. Sistem bilinen 6 yeri ipucu verilmeden tekrar bulmuştu (Yazıhöyük, Limnae, Tyana su kemeri, Kınık, Karahüyük, Aşlama), yani dedektör çalışıyordu; ama en çok araştırılmış çekirdek ovalar doymuş görünüyordu.
 - ⚡ **Kırılma:** "Envanterde yok" (UNLISTED) ≠ "yeni keşif". Sistem sadece Wikidata/OSM/Vici'ye bakıyor; Türkiye Arkeolojik Yerleşmeleri (TAY) ve Kültür Envanteri çok daha dolu. 7 m'den yüksek "listede yok" höyükler büyük ihtimalle zaten tescilli.
 - **Karar:** Gerçek şans 3.5–5 m'lik alçak, sürülmüş höyüklerde ve daha az araştırılmış kuzey Niğde ovasında. Kasım PU'ları yanmadan 289 PU ile 7 alçak rölyefli aday doğrulandı → 1 geçti, triage'da reddedildi. Bilinen Limnae yine kör bulundu.
 - **Neden:** Yüzde uydurmak yerine projenin kendi baz oranına bakmak.
