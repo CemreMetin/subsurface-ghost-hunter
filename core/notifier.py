@@ -146,6 +146,16 @@ def format_weekly_digest(
     )
 
 
+def format_heritage_alert(*, site_hash: str, province: str, score: float) -> str:
+    """Coordinate-free (HTML) alert for a measurable change on a known mound."""
+    return (
+        "🏛️ Miras izleme: bilinen bir höyükte ölçülebilir bir değişim var.\n"
+        f"Kayıt: #{html.escape(site_hash)} · {html.escape(province)} · skor |z| {score:.1f}\n\n"
+        "Nedeni henüz bilinmiyor, insan incelemesi gerekiyor.\n"
+        "🔒 Ayrıntılar özel repoda bekliyor."
+    )
+
+
 def send_telegram_summary(
     text: str,
     parse_mode: str = "Markdown",

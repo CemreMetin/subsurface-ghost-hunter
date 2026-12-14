@@ -93,3 +93,11 @@
 - One Nevşehir finalist matched a known mound on the HGM atlas map (Kızılözhöyüğü, no pin in any open inventory). Logged as a blind positive control.
 - One Niğde candidate was downgraded after review and dropped from the open list.
 - Why Nevşehir found almost no inventory sites: the DEM finder only keeps domes on flat plains, and nearly all recorded sites there sit in rugged terrain.
+
+## 2026-12-14 — Claude Sonnet 5.5 — Class C heritage watch (no commit)
+
+- New: `pipeline/heritage_watch.py`, `pipeline/spectral.py`, `tests/test_heritage_watch.py`; change PNG + heritage alert in `core/`.
+- Shared ring masks / spectral maps moved into `pipeline/spectral.py`; old names still work.
+- `docs/ABCR_PROTOCOL.md`: 30-40 m floor, Aug-Sep main window, no cron before the backtest.
+- Tests: 122 -> 129 offline, self-check OK. No live run: the private target list does not exist yet.
+- Next: fill the private `known_mounds.json`, then the 2017-2025 disturbance backtest.

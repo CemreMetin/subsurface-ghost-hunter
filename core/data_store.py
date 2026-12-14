@@ -379,3 +379,34 @@ def render_mound_png(
         target.write_bytes(png_bytes)
 
     return png_bytes
+
+
+def render_change_png(
+    prev_rgb: np.ndarray,
+    cur_rgb: np.ndarray,
+    delta_bsi: np.ndarray,
+    delta_ndvi: np.ndarray,
+    *,
+    out_path: str | Path,
+    panel_size: int = 192,
+) -> None:
+    """2x2 change cutout (prior-years RGB, current RGB, dBSI, dNDVI). No coordinates or names."""
+    size = (panel_size, panel_size)
+    panels = [
+        (cv2.resize(cv2.cvtColor(np.asarray(prev_rgb, np.uint8), cv2.COLOR_RGB2BGR), size), "ONCEKI YILLAR RGB"),
+        (cv2.resize(cv2.cvtColor(np.asarray(cur_rgb, np.uint8), cv2.COLOR_RGB2BGR), size), "GUNCEL YIL RGB"),
+    ]
+    for delta, label in ((delta_bsi, "DELTA BSI"), (delta_ndvi, "DELTA NDVI")):
+        colored = _normalize_to_colormap(np.asarray(delta, np.float32), -0.3, 0.3, cv2.COLORMAP_TURBO)
+        colored[~np.isfinite(delta)] = (64, 64, 64)
+        panels.append((cv2.resize(colored, size, interpolation=cv2.INTER_NEAREST), label))
+    for panel, label in panels:
+        cv2.rectangle(panel, (0, 0), (panel_size, 22), (16, 18, 22), -1)
+        cv2.putText(panel, label, (6, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (235, 238, 242), 1, cv2.LINE_AA)
+    grid = np.vstack([np.hstack([panels[0][0], panels[1][0]]), np.hstack([panels[2][0], panels[3][0]])])
+    ok, buf = cv2.imencode(".png", grid)
+    if not ok:
+        raise RuntimeError("Failed to encode change PNG cutout.")
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(buf.tobytes())

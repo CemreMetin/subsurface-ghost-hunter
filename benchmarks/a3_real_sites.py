@@ -30,6 +30,8 @@ from rasterio.transform import Affine
 
 import pipeline.ghost_math as gm
 from pipeline.ghost_math import analyze_multiyear_tile
+from pipeline.spectral import disc_ring_masks, ring_z
+from pipeline.spectral import ratio0 as _ratio
 
 A3_DIR = Path("data/benchmark_cache/a3")
 SITES_PATH = A3_DIR / "sites.json"
@@ -113,11 +115,6 @@ def season_years(season: Tuple[str, str], n: int = 5, today: Optional[datetime] 
     return list(range(last - n + 1, last + 1))
 
 
-def _ratio(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    with np.errstate(all="ignore"):
-        return np.where(a + b != 0, (a - b) / (a + b), 0.0)
-
-
 def metric_maps(raw: np.ndarray) -> Dict[str, np.ndarray]:
     """raw: (T, 12, H, W) reflectance with NaN for no clear sample -> {metric: (T, H, W)}."""
     b = {name: raw[:, i] for name, i in B.items()}
@@ -145,10 +142,7 @@ def v6_stack(raw: np.ndarray) -> np.ndarray:
 
 def ring_masks(core_px: float, shape: Tuple[int, int] = (TILE_PX, TILE_PX)) -> Tuple[np.ndarray, np.ndarray]:
     """Core disc of radius core_px at the tile centre and an annulus from 2x to 3x that radius."""
-    h, w = shape
-    yy, xx = np.mgrid[0:h, 0:w]
-    r = np.hypot(xx - (w - 1) / 2.0, yy - (h - 1) / 2.0)
-    return r <= core_px, (r >= 2.0 * core_px) & (r <= 3.0 * core_px)
+    return disc_ring_masks(shape, 1.0, core_px, 2.0 * core_px, 3.0 * core_px)
 
 
 def cohens_d(core: np.ndarray, ring: np.ndarray) -> float:
@@ -157,17 +151,6 @@ def cohens_d(core: np.ndarray, ring: np.ndarray) -> float:
         return float("nan")
     pooled = math.sqrt((core.var(ddof=1) + ring.var(ddof=1)) / 2.0)
     return float((core.mean() - ring.mean()) / pooled) if pooled > 0 else float("nan")
-
-
-def ring_z(core: np.ndarray, ring: np.ndarray) -> float:
-    """(median core - median ring) / (1.4826 * MAD ring): a patchwork of parcels in the ring inflates
-    the pooled SD of Cohen's d, while the ring median and MAD ignore the odd bright or dark field."""
-    core, ring = core[np.isfinite(core)], ring[np.isfinite(ring)]
-    if core.size < 10 or ring.size < 10:
-        return float("nan")
-    ring_med = float(np.median(ring))
-    mad = 1.4826 * float(np.median(np.abs(ring - ring_med)))
-    return float((np.median(core) - ring_med) / mad) if mad > 0 else float("nan")
 
 
 def _median_and_net(values: List[float], thresh: float) -> Tuple[float, float]:

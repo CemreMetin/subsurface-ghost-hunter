@@ -9,7 +9,10 @@
 - **Primary Focus — Class `C` (Known-Mound Damage & Status Watch):** Monitoring known and HGM-named mounds for recent disturbance using a **3-layer temporal stack**:
   1. **Historical & Decision Layer:** `1968 CORONA KH-4B (~2.2 m)` + `2.5 m GÖKTÜRK-2` + `Google Earth Pro historical imagery (30–50 cm, visual verification only — never copied into dossiers; cited by platform & date)`.
   2. **Multi-Year Baseline & Discovery Layer:** `GLO-30 30 m DEM` (planned upgrade: `DLR TanDEM-X 12 m`) + `5-year Sentinel-2 median`.
-  3. **Near-Real-Time Status Control Layer (Last 90–120 Days):** Latest cloud-free `Sentinel-2 L2A` acquisitions compared against the **same-season 3–5 year baseline** (`ΔBSI`, `ΔNDVI`, `ΔVIS`, `ΔNDBI`) to flag fresh earthmoving, bulldozer grading, road/canal cuts, or large disturbance (`>= 15–20 m`) that a 5-year median would average out.
+  3. **Annual Status Control Layer (`pipeline/heritage_watch.py`):** The **fixed August–September window** of year `t` is compared with the same window of `t-1 … t-5` (`ΔBSI`, `ΔNDVI` only), which avoids winter sun shadows and ploughing-date drift. A rolling **90–120 day** window is an optional urgent check (`--urgent-days`), never the default.
+     - **Detection floor:** 10 m Sentinel-2 can only be expected to show changes **`>= 30–40 m` wide, or levelling of the whole mound**. Narrow trenches and individual looting pits are below it.
+     - **Not calibrated:** the `|z|` threshold (3.0, in at least 2 distinct acquisition dates) is a starting value. **No scheduled (cron) run until the 2017–2025 past-disturbance backtest passes.**
+     - **Targets:** only the private `known_mounds.json`. A pin with no DEM summit (`>= 2.5 m`) within 300 m is not scored and is marked as a `B2` candidate (this also catches mounds too low for GLO-30).
 - **Secondary / Background Focus — Class `A` & `B`:** Automated cloud scanning continues quietly in the background (fixed top-K budget per cell) while Class `B` inventory gaps/offsets are logged whenever encountered.
 
 ---
@@ -37,7 +40,7 @@
 
 | Class | Name | Criteria | Private Deliverable & Recipient |
 | :---: | :--- | :--- | :--- |
-| **`C`** | **Threat / Damage Watch *(Primary)*** | Known or HGM-named mound showing fresh or cumulative disturbance (heavy ploughing, road/canal cut, construction encroachment, or looting pits verified at 30–50 cm) between 1968 CORONA, 5-yr baseline, and latest 90–120 day Sentinel-2 / 2.5 m GÖKTÜRK-2. Scored with **EAMENA damage type & severity scale** + **registration/sit status**. | Priority 1-page Threat Watch Dossier (1968 vs. recent visual comparison + EAMENA severity + registration status) → Regional Museum Directorate / Ministry of Culture. |
+| **`C`** | **Threat / Damage Watch *(Primary)*** | Known or HGM-named mound showing fresh or cumulative disturbance (heavy ploughing, road/canal cut, construction encroachment, or looting pits verified at 30–50 cm) between 1968 CORONA, the 5-yr August–September baseline, the current year's Sentinel-2 and 2.5 m GÖKTÜRK-2. Scored with **EAMENA damage type & severity scale** + **registration/sit status**. | Priority 1-page Threat Watch Dossier (1968 vs. recent visual comparison + EAMENA severity + registration status) → Regional Museum Directorate / Ministry of Culture. |
 | **`B`** | **Inventory Gap / Shifted Pin** | **B1:** Named on HGM Atlas or published survey, visible on satellite/DEM, absent from Kültür Envanteri / digital catalogs.<br>**B2:** Listed in an inventory, but pin offset by `> 500 m` from the actual mound. | Private Inventory Discrepancy Sheet (also logged as a **Blind Positive Control**). Never pushed to public OSM. |
 | **`A`** | **Unlisted in Open Digital Sources** | Absent from HGM Atlas, Kültür Envanteri, OSM, and Wikidata (explicitly acknowledging that offline *AST* volumes and offline TAY records are not exhaustively searchable). | 1-page private technical dossier → Licensed regional university survey director (who holds official surface-survey permits). |
 | **`R`** | **Rejected (Natural / Modern)** | Basalt/volcanic knoll, karst ridge, irrigation berm, modern structure, or field boundary. | Logged with reason code to calibrate false-positive rates and train future lightweight re-rankers. |
@@ -47,6 +50,6 @@
 ## 5. Standard 1-Page Dossier Template (`C`, `B`, `A`)
 
 1. **Identity & Registration:** Candidate/Site ID, province/district, WGS84 coordinates (private dossier only), cadastral land class, and official registration/sit status (where known).
-2. **Temporal Visual Evidence:** `1968 CORONA (~2.2 m)` · `2.5 m GÖKTÜRK-2 (RGB/NIR)` · `GLO-30 DEM profile` · `Latest 90–120 day Sentinel-2 vs. same-season baseline change map` (plus citation of Google Earth Pro historical date if checked visually).
+2. **Temporal Visual Evidence:** `1968 CORONA (~2.2 m)` · `2.5 m GÖKTÜRK-2 (RGB/NIR)` · `GLO-30 DEM profile` · `Current-year Aug–Sep Sentinel-2 vs. 5-year same-season change map` (plus citation of Google Earth Pro historical date if checked visually).
 3. **EAMENA Damage & Tapete Reliability:** EAMENA damage class & severity (`C` class) and Tapete (2021) 1–5 reliability score.
 4. **Cross-Inventory Summary & PPV Line:** HGM Atlas · Kültür Envanteri · OSM/Wikidata · honest cumulative PPV line + mandatory ground-truthing disclaimer.

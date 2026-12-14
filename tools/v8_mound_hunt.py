@@ -26,7 +26,6 @@ from benchmarks.a3_real_sites import (
     TILE_KM,
     TILE_PX,
     PuMeter,
-    _ratio,
     contrast_summary,
     metric_maps,
     site_bbox,
@@ -36,6 +35,7 @@ from core.crypto import coord_hash, encrypt_coords, require_secret
 from pipeline.dem import CORE_M, RING_M, DemError, find_plain_mounds
 from pipeline.grid import parse_bbox
 from pipeline.inventory import fetch_inventory, match_inventory, unlisted_status
+from pipeline.spectral import disc_ring_masks, spectral_maps, yearly_zmaps
 from pipeline.worldcover import landcover_fractions
 
 OUT_DIR = Path("data/v8_hunt")
@@ -81,46 +81,7 @@ CSV_FIELDS = [
 
 def core_ring_masks(shape: Tuple[int, int] = (TILE_PX, TILE_PX)) -> Tuple[np.ndarray, np.ndarray]:
     """Same geometry as the DEM finder: core r <= 120 m, plain ring 240-480 m around the tile centre."""
-    h, w = shape
-    yy, xx = np.mgrid[0:h, 0:w]
-    r = np.hypot(xx - (w - 1) / 2.0, yy - (h - 1) / 2.0) * PX_M
-    return r <= CORE_M, (r >= RING_M[0]) & (r <= RING_M[1])
-
-
-def spectral_maps(raw: np.ndarray, bands: int) -> Dict[str, np.ndarray]:
-    """
-    raw: (T, bands, H, W) with NaN where no clear sample. Returns {NDMI, BSI, NDBI, VIS[, TCB, TCW]}.
-    The 7-band stack has no B08/B11, so they are rebuilt from R and the NDVI/NDMI medians; each
-    per-band median can come from a different date, so 7-band BSI is an approximation.
-    """
-    if bands == 12:
-        out = {k: v for k, v in metric_maps(raw).items() if k in ("NDMI", "BSI", "TCB", "TCW")}
-        b = {k: raw[:, B[k]] for k in ("B02", "B03", "B04", "B08", "B11")}
-    else:
-        r, g, bl, ndvi, _ndre, ndmi, _ndbi = (raw[:, i] for i in range(7))
-        with np.errstate(all="ignore"):
-            b08 = r * (1 + ndvi) / (1 - ndvi)
-            b11 = b08 * (1 - ndmi) / (1 + ndmi)
-        b = {"B02": bl, "B03": g, "B04": r, "B08": b08, "B11": b11}
-        out = {"NDMI": ndmi, "BSI": _ratio(b["B11"] + b["B04"], b["B08"] + b["B02"])}
-    out["NDBI"] = _ratio(b["B11"], b["B08"])
-    out["VIS"] = (b["B02"] + b["B03"] + b["B04"]) / 3.0
-    valid = np.all(np.isfinite(raw), axis=1)
-    return {k: np.where(valid, v, np.nan).astype(np.float32) for k, v in out.items()}
-
-
-def yearly_zmaps(cube: np.ndarray, ring: np.ndarray) -> np.ndarray:
-    """(T, H, W) -> per-year (x - ring median) / (1.4826 MAD ring)."""
-    out = np.full(cube.shape, np.nan, np.float32)
-    for t in range(cube.shape[0]):
-        ref = cube[t][ring & np.isfinite(cube[t])]
-        if ref.size < 10:
-            continue
-        med = np.median(ref)
-        mad = 1.4826 * np.median(np.abs(ref - med))
-        if mad > 0:
-            out[t] = (cube[t] - med) / mad
-    return out
+    return disc_ring_masks(shape, PX_M, CORE_M, *RING_M)
 
 
 def spectral_metrics(raw: np.ndarray, bands: int, settlement: Optional[np.ndarray] = None,

@@ -34,6 +34,7 @@ from pipeline.gokturk import (
     read_gokturk_chip,
     scenes_covering,
 )
+from pipeline.spectral import disc_ring_masks
 from pipeline.worldcover import landcover_fractions
 
 HALF_M = 600.0
@@ -48,9 +49,7 @@ TARGET_CONTROLS = ("Kınık Höyük", "Köşk Höyük", "Zeyve Höyük", "Fausti
 
 
 def ring_masks(h: int, w: int, px_m: float = PX_M) -> Tuple[np.ndarray, np.ndarray]:
-    yy, xx = np.mgrid[0:h, 0:w]
-    r = np.hypot(xx - (w - 1) / 2.0, yy - (h - 1) / 2.0) * px_m
-    return r <= CORE_M, (r >= RING_M[0]) & (r <= RING_M[1])
+    return disc_ring_masks((h, w), px_m, CORE_M, *RING_M)
 
 
 def score_chip(chip: np.ndarray) -> Dict[str, float]:

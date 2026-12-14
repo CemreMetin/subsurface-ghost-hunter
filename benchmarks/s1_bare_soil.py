@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from benchmarks.a3_real_sites import ring_z
+from pipeline.spectral import disc_ring_masks
 
 OUT = Path("data/benchmark_cache/s1_bare_soil")
 STAC = "https://earth-search.aws.element84.com/v1/search"
@@ -49,9 +50,7 @@ def dist_m(a: Tuple[float, float], b: Tuple[float, float]) -> float:
 
 
 def masks(n: int = N) -> Tuple[np.ndarray, np.ndarray]:
-    yy, xx = np.mgrid[0:n, 0:n]
-    r = np.hypot(xx - (n - 1) / 2.0, yy - (n - 1) / 2.0) * PX_M
-    return r <= CORE_M, (r >= RING_M[0]) & (r <= RING_M[1])
+    return disc_ring_masks((n, n), PX_M, CORE_M, *RING_M)
 
 
 def _ratio(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -153,7 +152,7 @@ def build_sites() -> List[Dict]:
 
 # ---------- scenes ----------
 
-def search(lat: float, lon: float, start: str, end: str) -> List[Dict]:
+def search(lat: float, lon: float, start: str, end: str, n: int = SCENES_PER_WINDOW_YEAR) -> List[Dict]:
     import requests
 
     body = {"collections": ["sentinel-2-l2a"], "intersects": {"type": "Point", "coordinates": [lon, lat]},
@@ -162,7 +161,7 @@ def search(lat: float, lon: float, start: str, end: str) -> List[Dict]:
     r = requests.post(STAC, json=body, timeout=60)
     r.raise_for_status()
     feats = sorted(r.json().get("features", []), key=lambda f: f["properties"].get("eo:cloud_cover", 100))
-    return feats[:SCENES_PER_WINDOW_YEAR]
+    return feats[:n]
 
 
 def _scale(asset: Dict) -> Tuple[float, float]:
