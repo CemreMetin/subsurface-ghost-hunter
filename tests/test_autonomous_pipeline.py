@@ -42,6 +42,8 @@ class TestAutonomousPipeline(unittest.TestCase):
     def test_candidate_alert_template_and_redaction(self) -> None:
         msg = format_candidate_alert(
             region="Niğde / Orta Anadolu",
+            candidate_id="abc12345",
+            cell_code="NIG-A1",
             lat=37.87543,
             lon=34.61234,
             kind="Geometrik ekin izi",
@@ -52,27 +54,15 @@ class TestAutonomousPipeline(unittest.TestCase):
             html_mode=True,
         )
         self.assertIn("🏛️ Niğde / Orta Anadolu tarafında dikkat çeken bir iz çıktı.", msg)
-        self.assertIn("Konum: 37.87543, 34.61234", msg)
+        self.assertIn("Kayıt: #abc12345 · NIG-A1", msg)
         self.assertIn("Geometrik ekin izi gibi duruyor (~85×95 m, güven %84).", msg)
         self.assertIn("5 farklı yıl/geçişte aynı noktada tekrar etmiş.", msg)
         self.assertIn("📦 İnceleme paketi: 2 / 10  [██░░░░░░░░]", msg)
-        self.assertIn('href="https://maps.google.com/?q=37.87543,34.61234">Haritada aç</a>', msg)
-
-        redacted = format_candidate_alert(
-            region="Niğde / Orta Anadolu",
-            lat=37.87543,
-            lon=34.61234,
-            kind="Geometrik ekin izi",
-            size_label="~85×95 m",
-            confidence_pct=84,
-            multi_pass_count=5,
-            pack_count=2,
-            html_mode=False,
-            redact_coords=True,
-        )
-        self.assertNotIn("37.87543", redacted)
-        self.assertNotIn("34.61234", redacted)
-        self.assertIn("[GİZLİ]", redacted)
+        self.assertIn("subsurface-ghost-hunter-data", msg)
+        # Telegram bot messages are not E2E encrypted: raw coordinates & Maps URLs must NEVER appear!
+        self.assertNotIn("37.87543", msg)
+        self.assertNotIn("34.61234", msg)
+        self.assertNotIn("maps.google.com", msg)
 
     def test_weekly_digest_empty_and_with_candidates(self) -> None:
         empty_msg = format_weekly_digest(
@@ -340,8 +330,10 @@ class TestAutonomousPipeline(unittest.TestCase):
 
             tg_mock.assert_called_once()
             caption = tg_mock.call_args[0][0]
-            self.assertIn("gezgin.gov.tr", caption)
             self.assertIn("KAY-A1", caption)
+            self.assertIn("subsurface-ghost-hunter-data", caption)
+            self.assertNotIn("38.67543", caption)
+            self.assertNotIn("35.37123", caption)
 
 
 if __name__ == "__main__":

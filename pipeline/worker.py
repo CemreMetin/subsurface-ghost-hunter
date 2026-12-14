@@ -527,8 +527,7 @@ def run_batch(
             pack_num = max(1, pending_total - len(added_records) + idx + 1)
             caption = format_candidate_alert(
                 region=rec["region"],
-                lat=rec["lat"],
-                lon=rec["lon"],
+                candidate_id=rec["id"],
                 kind=rec["kind"],
                 size_label=rec["size_label"],
                 confidence_pct=rec["confidence_pct"],
@@ -536,7 +535,6 @@ def run_batch(
                 pack_count=pack_num,
                 pack_target=FIELD_PACK_TARGET,
                 html_mode=True,
-                redact_coords=False,
             )
             send_telegram_photo(
                 caption,

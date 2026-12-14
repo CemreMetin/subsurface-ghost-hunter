@@ -56,54 +56,52 @@ def format_tr_day_month(dt: Optional[datetime.datetime] = None) -> str:
 def format_candidate_alert(
     *,
     region: str,
-    lat: float,
-    lon: float,
     kind: str,
     size_label: str,
     confidence_pct: int,
     multi_pass_count: int,
     pack_count: int,
     pack_target: int = FIELD_PACK_TARGET,
-    download_hint: Optional[str] = None,
+    candidate_id: str = "",
+    cell_code: str = "",
     html_mode: bool = True,
-    redact_coords: bool = False,
+    # Kept as optional unused kwargs for backwards compatibility; never emitted to Telegram.
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    download_hint: Optional[str] = None,
+    redact_coords: bool = True,
 ) -> str:
     """
     Format a natural, human Turkish instant Telegram alert for a strong subsurface candidate.
-    When `redact_coords=True`, coordinates, download bbox, and Maps URL are masked for safe CI logging.
+
+    Privacy rule (Law No. 2863): Telegram bot messages are not end-to-end encrypted, so raw
+    coordinates, Google Maps URLs, and ±2 km download boxes are NEVER sent over Telegram.
+    Only the opaque candidate ID, province/region, and score are sent; full details stay
+    exclusively inside the private `subsurface-ghost-hunter-data` repository.
     """
+    del lat, lon, download_hint, redact_coords
     bar = progress_bar(pack_count, pack_target)
     safe_region = html.escape(region) if html_mode else region
     safe_kind = html.escape(kind) if html_mode else kind
     safe_size = html.escape(size_label) if html_mode else size_label
+    safe_id = html.escape(candidate_id) if html_mode else candidate_id
+    safe_cell = html.escape(cell_code) if html_mode else cell_code
 
-    if redact_coords:
-        coord_str = "[GİZLİ]"
-        maps_line = "Haritada aç ([GİZLİ])"
-        dl_block = "\n\n📥 GÖKTÜRK-2 / 1968 CORONA indirme kutusu: [GİZLİ]" if download_hint else ""
-    else:
-        coord_str = f"{lat:.5f}, {lon:.5f}"
-        maps_url = f"https://maps.google.com/?q={lat:.5f},{lon:.5f}"
-        if html_mode:
-            maps_line = f'<a href="{maps_url}">Haritada aç</a>'
-            safe_dl = html.escape(download_hint) if download_hint else ""
-        else:
-            maps_line = f"Haritada aç ({maps_url})"
-            safe_dl = download_hint or ""
-        dl_block = (
-            f"\n\n📥 Yakından bakmak istersen GÖKTÜRK-2 (gezgin.gov.tr) veya 1968 CORONA'dan şu kutuyu indirebilirsin:\n{safe_dl}"
-            if safe_dl
-            else ""
-        )
+    id_parts = []
+    if safe_id:
+        id_parts.append(f"#{safe_id}")
+    if safe_cell:
+        id_parts.append(safe_cell)
+    id_line = f"Kayıt: {' · '.join(id_parts)}\n" if id_parts else ""
 
     return (
         f"🏛️ {safe_region} tarafında dikkat çeken bir iz çıktı.\n"
-        f"Konum: {coord_str}\n\n"
+        f"{id_line}\n"
         f"{safe_kind} gibi duruyor ({safe_size}, güven %{int(confidence_pct)}). "
-        f"{int(multi_pass_count)} farklı yıl/geçişte aynı noktada tekrar etmiş."
-        f"{dl_block}\n\n"
-        f"📦 İnceleme paketi: {int(pack_count)} / {int(pack_target)}  {bar}\n"
-        f"{maps_line}"
+        f"{int(multi_pass_count)} farklı yıl/geçişte aynı noktada tekrar etmiş.\n\n"
+        f"🔒 Koordinatlar ve GÖKTÜRK-2 / 1968 CORONA indirme kutusu güvenlik gereği "
+        f"yalnızca özel repoda (subsurface-ghost-hunter-data) bekliyor.\n\n"
+        f"📦 İnceleme paketi: {int(pack_count)} / {int(pack_target)}  {bar}"
     )
 
 

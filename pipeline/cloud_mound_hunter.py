@@ -247,21 +247,17 @@ def run_demo_alert(region: str = "Kayseri / Orta Anadolu") -> None:
     dem = (1050.0 + 7.4 * np.exp(-(r**2) / (2 * 9.0**2))).astype(np.float32)
 
     png_bytes = render_mound_png(rgb, bsi, ndmi, dem)
-    demo_lat, demo_lon = 38.65000, 35.42000
-    dl_hint = format_download_hint(demo_lat, demo_lon, cell_code="KAY-B2")
     preview = format_candidate_alert(
         region=region,
-        lat=demo_lat,
-        lon=demo_lon,
+        candidate_id="demo8a4f2c1b",
+        cell_code="KAY-B2",
         kind="Düzleşmiş olası bir höyük",
         size_label="+7.4 m, çevre izolasyonu %94",
         confidence_pct=86,
         multi_pass_count=5,
         pack_count=1,
         pack_target=FIELD_PACK_TARGET,
-        download_hint=dl_hint,
         html_mode=False,
-        redact_coords=os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true",
     )
     print(f"[DRY_RUN] 0-PU V8.1 PNG kesiti oluşturuldu ({len(png_bytes)} byte).")
     send_telegram_photo(preview, photo_bytes=png_bytes, dry_run=True, preview_text=preview)
@@ -440,17 +436,15 @@ def run_cloud_hunt(
             pack_num = max(1, pending_total - len(added_records) + idx + 1)
             caption = format_candidate_alert(
                 region=rec["region"],
-                lat=rec["lat"],
-                lon=rec["lon"],
+                candidate_id=rec["id"],
+                cell_code=rec.get("cell", ""),
                 kind=rec["kind"],
                 size_label=rec["size_label"],
                 confidence_pct=rec["confidence_pct"],
                 multi_pass_count=rec["multi_pass_count"],
                 pack_count=pack_num,
                 pack_target=FIELD_PACK_TARGET,
-                download_hint=rec["download_hint"],
                 html_mode=True,
-                redact_coords=False,
             )
             send_telegram_photo(
                 caption,
@@ -462,17 +456,15 @@ def run_cloud_hunt(
         for rec in new_candidates[:1]:
             preview = format_candidate_alert(
                 region=rec["region"],
-                lat=rec["lat"],
-                lon=rec["lon"],
+                candidate_id=rec["id"],
+                cell_code=rec.get("cell", ""),
                 kind=rec["kind"],
                 size_label=rec["size_label"],
                 confidence_pct=rec["confidence_pct"],
                 multi_pass_count=rec["multi_pass_count"],
                 pack_count=store.pending_count() + 1,
                 pack_target=FIELD_PACK_TARGET,
-                download_hint=rec["download_hint"],
                 html_mode=False,
-                redact_coords=os.environ.get("GITHUB_ACTIONS", "").strip().lower() == "true",
             )
             send_telegram_photo(preview, photo_bytes=png_map.get(rec["id"]), dry_run=True, preview_text=preview)
 
