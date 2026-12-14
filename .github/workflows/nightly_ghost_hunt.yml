@@ -2,8 +2,8 @@ name: Copernicus Subsurface Ghost Scan
 
 on:
   schedule:
-    # Her 3 günde bir 03:17 UTC (06:17 TR); küsuratlı dakika kuyruk yoğunluğundan kaçınır
-    - cron: '17 3 */3 * *'
+    # Her gün 03:17 UTC (06:17 TR); 0-PU AWS açık veriyle günde 2 hücre (~3 ayda 5 il)
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       max_cells:
