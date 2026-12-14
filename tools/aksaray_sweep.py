@@ -45,8 +45,7 @@ WC_BUILT_MAX, WC_TREE_MAX, WC_WATER_MAX = 0.15, 0.20, 0.25
 INV_RADIUS_M = 450.0
 DEDUP_M = 300.0
 # Finalist gate on the S2 dry core and DEM isolation (same as the 2026-12-09 run).
-# BRIGHT_MAX was 0.21 on reflectance that had the BOA offset subtracted twice (0.1 too low); 0.31 is the same cut.
-DRY_MIN, ISO_MIN, BRIGHT_MAX = 0.45, 0.70, 0.31
+DRY_MIN, ISO_MIN, BRIGHT_MAX = 0.45, 0.70, 0.21
 # A positive control counts as a mound only by its name; mosques, bridges, khans and tombs do not.
 MOUND_WORD = re.compile(r"h[öo]y[üu][kğg]|tepe|t[öo]me[kğg]|tell|t[üu]m[üu]l", re.IGNORECASE)
 # Village names carry "tepe" too (Yeşiltepe Ulu Cami), so a building word wins over a mound word.
