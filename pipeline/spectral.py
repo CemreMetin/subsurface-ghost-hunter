@@ -4,6 +4,14 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 
+def band_scale_offset(item: Dict, asset: Dict) -> Tuple[float, float]:
+    """(scale, offset) for one STAC band. Earth Search items flagged boa_offset_applied already had the
+    -1000 DN removed from the COG, but raster:bands still lists offset -0.1."""
+    rb = (asset.get("raster:bands") or [{}])[0]
+    applied = item.get("properties", {}).get("earthsearch:boa_offset_applied")
+    return float(rb.get("scale", 1.0)), 0.0 if applied else float(rb.get("offset", 0.0))
+
+
 def disc_ring_masks(shape: Tuple[int, int], px_m: float, core_m: float,
                     ring_in_m: float, ring_out_m: float) -> Tuple[np.ndarray, np.ndarray]:
     """Core disc (r <= core_m) and annulus (ring_in_m <= r <= ring_out_m) around the array centre."""

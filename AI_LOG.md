@@ -101,3 +101,14 @@
 - `docs/ABCR_PROTOCOL.md`: 30-40 m floor, Aug-Sep main window, no cron before the backtest.
 - Tests: 122 -> 129 offline, self-check OK. No live run: the private target list does not exist yet.
 - Next: fill the private `known_mounds.json`, then the 2017-2025 disturbance backtest.
+
+## 2026-12-14 — Claude Sonnet 5.5 — Heritage watch backtest, live: FAIL (no commit)
+
+- New: `benchmarks/heritage_watch_backtest.py`; `heritage_watch` no longer applies the BOA offset twice.
+- Result at z=3.0: recall 1/4, control alerts 0/10 scored. Rule (>=60%) failed; cron stays off. Details in `results_ledger.md`.
+- The double offset was also in `read_scene` / `read_6band` (S1, audits, cloud hunter): now one helper, `spectral.band_scale_offset`.
+  Past S1, audit and cloud-hunt results were computed on reflectance 0.1 too low and were not rerun.
+- `BRIGHT_MAX` 0.21 -> 0.31: same cut in corrected units. `DRY_MIN` / dry-year counts are ratio based and not re-calibrated.
+- `ABCR_PROTOCOL.md`: class C split into `C-S2` (whole mound) and `C-VIS` (10-25 m pits, visual).
+- Tests: 129 -> 131 offline.
+- Measured on 11 controls before/after: bright rises 0.100 (now 0.11-0.21, all pass either cut); dry gates 7/11 -> 8/11 pass.

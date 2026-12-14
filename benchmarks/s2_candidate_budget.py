@@ -15,7 +15,8 @@ from typing import Dict, List, Tuple
 import cv2
 import numpy as np
 
-from benchmarks.s1_bare_soil import ASSETS, EXCAVATED, GENERIC, INVENTORIES, MOUND, _ratio, _scale, dist_m
+from benchmarks.s1_bare_soil import ASSETS, EXCAVATED, GENERIC, INVENTORIES, MOUND, _ratio, dist_m
+from pipeline.spectral import band_scale_offset
 
 OUT = Path("data/benchmark_cache/s2_candidate_budget")
 STAC = "https://earth-search.aws.element84.com/v1/search"
@@ -149,7 +150,7 @@ def read_indices(item: Dict, crs, tr, w, h) -> Tuple[np.ndarray, np.ndarray]:
             if key == "scl":
                 bands[key] = arr
             else:
-                sc, off = _scale(a)
+                sc, off = band_scale_offset(item, a)
                 bands[key] = np.where(arr > 0, arr * sc + off, np.nan)
     ok = np.isin(bands["scl"], (4, 5))
     ndmi = np.where(ok, _ratio(bands["nir"], bands["swir16"]), np.nan)

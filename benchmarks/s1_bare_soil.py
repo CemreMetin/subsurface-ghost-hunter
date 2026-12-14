@@ -22,7 +22,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from benchmarks.a3_real_sites import ring_z
-from pipeline.spectral import disc_ring_masks
+from pipeline.spectral import band_scale_offset, disc_ring_masks
 
 OUT = Path("data/benchmark_cache/s1_bare_soil")
 STAC = "https://earth-search.aws.element84.com/v1/search"
@@ -164,11 +164,6 @@ def search(lat: float, lon: float, start: str, end: str, n: int = SCENES_PER_WIN
     return feats[:n]
 
 
-def _scale(asset: Dict) -> Tuple[float, float]:
-    rb = (asset.get("raster:bands") or [{}])[0]
-    return float(rb.get("scale", 1.0)), float(rb.get("offset", 0.0))
-
-
 def read_scene(item: Dict, lat: float, lon: float) -> Optional[Dict[str, np.ndarray]]:
     import rasterio
     from rasterio.enums import Resampling
@@ -189,7 +184,7 @@ def read_scene(item: Dict, lat: float, lon: float) -> Optional[Dict[str, np.ndar
             if key == "scl":
                 out[key] = arr
             else:
-                s, o = _scale(a)
+                s, o = band_scale_offset(item, a)
                 out[key] = np.where(arr > 0, arr * s + o, np.nan)
     return out
 

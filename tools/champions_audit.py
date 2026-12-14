@@ -27,6 +27,7 @@ from benchmarks.s1_bare_soil import HALF_M, N, _ratio, masks, search
 from core.crypto import decrypt_coords, require_secret
 from pipeline.dem import load_dem
 from pipeline.gokturk import ensure_extracted, index_bundle, read_gokturk_chip, scenes_covering
+from pipeline.spectral import band_scale_offset
 
 SHORTLIST = Path("data/v8_hunt/aksaray_finalists_shortlist.json")
 OUT_JSON = Path("data/v8_hunt/aksaray_champions_audit.json")
@@ -63,8 +64,8 @@ def read_6band(item: Dict, lat: float, lon: float) -> Optional[Dict[str, np.ndar
             if key == "scl":
                 out[key] = arr
             else:
-                rb = (asset.get("raster:bands") or [{}])[0]
-                out[key] = np.where(arr > 0, arr * float(rb.get("scale", 1.0)) + float(rb.get("offset", 0.0)), np.nan)
+                s, o = band_scale_offset(item, asset)
+                out[key] = np.where(arr > 0, arr * s + o, np.nan)
     return out
 
 

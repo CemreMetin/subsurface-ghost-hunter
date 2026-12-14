@@ -508,3 +508,24 @@ kırsal pozitif kontrol **1/11 (%9 < %50)** ve Z04 ham yoğunluğu 48.4 / 100 km
 3. **Operasyonel sonuç (net kazanç):** 2.5 m GÖKTÜRK-2 + 1968 CORONA yan yana görsel olarak modern ahırları (1968'de yok),
    kayalık sırtları ve gerçek 1968-öncesi yapıları 1 saniyede ayırıyor → **`triage.py` 4-panelli 2.5 m HD + 1968 CORONA
    görsel doğrulama katmanı** olarak doğrudan üretime alınıyor.
+
+## 2026-12-14 — Heritage watch C sınıfı backtest (2021–2023 olayları) — ÖN KAYIT (canlı koşudan önce)
+
+**Soru:** `pipeline/heritage_watch.py` bilinen yüzey değişimlerini hasarsız kontrollerden ayırıyor mu?
+**Veri:** özel repodaki 15 olay (4 pozitif, 11 kontrol), Google Earth Pro geçmiş görüntülerinden. Adlar burada yazılmaz.
+**Yöntem:** yıl `t = event_year`, Ağustos–Eylül, `t-1..t-5` ile; üretim kodundaki `verify_center` ve `evaluate`.
+**Koşu öncesi düzeltme:** Earth Search `boa_offset_applied=True` sahnelerinde -0.1 ofset ikinci kez çıkarılıyordu
+(koyu yansıma her yıl negatif). Yalnız `heritage_watch` okuma yolunda düzeltildi.
+**Karar kuralı (kilitli):** `z = 3.0` (iki ayrı tarihte, aynı yönde), skora göre ilk `K=5` uyarı içinde
+pozitiflerin en az %60'ı (4'te 3) ve en çok 1 kontrol. Merkezi doğrulanamayan veya verisi yetmeyen pozitif kaçırılmış sayılır.
+**Eşik taraması (2.0 / 2.5 / 3.0 / 3.5):** yalnız betimsel; buradan seçilen eşik aynı 15 olaya uydurulmuş olur.
+**Sınır:** 4 pozitifin her biri %25; bu büyüklükte bir PASS geri bulma oranını kanıtlamaz.
+
+**SONUÇ (2026-12-14 canlı koşu, 0 PU): FAIL.** `z = 3.0`'da geri bulma 1/4 (%25; kural %60), kontrol uyarısı 0.
+Skorlanabilenler: 3/4 pozitif (1'inde merkez doğrulanamadı), 10/11 kontrol. Kontrollerde en yüksek skor 2.07;
+kaçan iki pozitif 1.52 ve 0.51, yani eşik indirmek onları gürültüden ayırmaz. 2.5 / 3.0 / 3.5 aynı sonucu verir.
+Yakalanan tek olayın yönü BSI düşüşü + NDVI artışı (taze toprak imzası değil). Süre: 108 dk, doğrulanan site başına
+ortalama 8.3 dk (yerel makine). **Cron açılmaz.**
+
+**Not (aynı gün, koşudan sonra):** ofset düzeltmesi `spectral.band_scale_offset` ile bütün okuma yollarına alındı.
+Bundan önceki S1, il denetimi ve bulut taraması sonuçları 0.1 düşük yansımayla hesaplandı ve yeniden koşulmadı.

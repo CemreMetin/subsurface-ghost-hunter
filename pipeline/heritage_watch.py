@@ -166,7 +166,9 @@ def evaluate(current: Sequence[Scene], previous: Dict[int, Sequence[Scene]], fwh
         values = np.array([c[k] for c in prior])
         median = float(np.median(values))
         sigma = max(1.4826 * float(np.median(np.abs(values - median))), SIGMA_FLOOR)
-        result[f"z_{k.lower()}"] = round(confirmed_z([(c[k] - median) / sigma for _, c in used]), 2)
+        zs = [(c[k] - median) / sigma for _, c in used]
+        result[f"z_{k.lower()}"] = round(confirmed_z(zs), 2)
+        result[f"scene_z_{k.lower()}"] = [round(z, 2) for z in zs]
     result["score"] = max(abs(result["z_bsi"]), abs(result["z_ndvi"]))
     result["alert"] = result["score"] >= Z_THRESHOLD
     result["status"] = "ALERT" if result["alert"] else "NO_CHANGE"

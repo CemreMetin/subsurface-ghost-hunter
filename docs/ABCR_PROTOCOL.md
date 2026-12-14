@@ -9,10 +9,13 @@
 - **Primary Focus — Class `C` (Known-Mound Damage & Status Watch):** Monitoring known and HGM-named mounds for recent disturbance using a **3-layer temporal stack**:
   1. **Historical & Decision Layer:** `1968 CORONA KH-4B (~2.2 m)` + `2.5 m GÖKTÜRK-2` + `Google Earth Pro historical imagery (30–50 cm, visual verification only — never copied into dossiers; cited by platform & date)`.
   2. **Multi-Year Baseline & Discovery Layer:** `GLO-30 30 m DEM` (planned upgrade: `DLR TanDEM-X 12 m`) + `5-year Sentinel-2 median`.
-  3. **Annual Status Control Layer (`pipeline/heritage_watch.py`):** The **fixed August–September window** of year `t` is compared with the same window of `t-1 … t-5` (`ΔBSI`, `ΔNDVI` only), which avoids winter sun shadows and ploughing-date drift. A rolling **90–120 day** window is an optional urgent check (`--urgent-days`), never the default.
-     - **Detection floor:** 10 m Sentinel-2 can only be expected to show changes **`>= 30–40 m` wide, or levelling of the whole mound**. Narrow trenches and individual looting pits are below it.
-     - **Not calibrated:** the `|z|` threshold (3.0, in at least 2 distinct acquisition dates) is a starting value. **No scheduled (cron) run until the 2017–2025 past-disturbance backtest passes.**
-     - **Targets:** only the private `known_mounds.json`. A pin with no DEM summit (`>= 2.5 m`) within 300 m is not scored and is marked as a `B2` candidate (this also catches mounds too low for GLO-30).
+  3. **Annual Status Control Layer:** split in two by the size of the change. The two are not interchangeable.
+     - **Class `C-S2` — whole-mound change (automated, `pipeline/heritage_watch.py`, 10 m Sentinel-2):** levelling, ploughing over the whole mound, a road or canal cut through it, construction on it. The **fixed August–September window** of year `t` is compared with the same window of `t-1 … t-5` (`ΔBSI`, `ΔNDVI` only), which avoids winter sun shadows and ploughing-date drift. A rolling **90–120 day** window is an optional urgent check (`--urgent-days`), never the default.
+       - **Detection floor:** changes **`>= 30–40 m` wide** at the very least. The detector takes the median of the mound core, so a change covering only a small part of the core does not move it.
+     - **Class `C-VIS` — localized looting and excavation pits of `10–25 m` (visual, manual):** `2.5 m GÖKTÜRK-2` + `Google Earth Pro historical imagery`. Sentinel-2 makes **no claim** about these, and a quiet `C-S2` result says nothing about them.
+     - **Validation status:** the pre-registered backtest of 2021–2023 events (4 changed, 11 unchanged) **FAILED**: 1 of 4 recalled at `|z| = 3.0` (rule: 60%), 0 false alarms on 10 scored controls. Three of the four positives were localized trenches or roofs, below the `C-S2` floor. Those 15 events are now spent and must not be used to tune or re-validate.
+       - **No scheduled (cron) run of `heritage_watch`** until a new pre-registered backtest, built from new whole-mound change events, passes. The `|z|` threshold (3.0, in at least 2 distinct acquisition dates) stays uncalibrated.
+       - **Targets:** only the private `known_mounds.json`. A pin with no DEM summit (`>= 2.5 m`) within 300 m is not scored and is marked as a `B2` candidate (this also catches mounds too low for GLO-30).
 - **Secondary / Background Focus — Class `A` & `B`:** Automated cloud scanning continues quietly in the background (fixed top-K budget per cell) while Class `B` inventory gaps/offsets are logged whenever encountered.
 
 ---

@@ -10,8 +10,10 @@ from unittest import mock
 import numpy as np
 from rasterio.transform import from_origin
 
+from benchmarks import heritage_watch_backtest as bt
 from pipeline import heritage_watch as hw
 from pipeline.dem import M_PER_DEG
+from pipeline.spectral import band_scale_offset
 
 FWHM = 150.0
 CORE, SECTOR_MASKS = hw.site_masks(FWHM)
@@ -137,6 +139,33 @@ class RunWatchTest(unittest.TestCase):
         second, send = self.run_once(dome, fetch)
         self.assertEqual((second["alerts"], second["locked"]), (0, 1))
         send.assert_not_called()
+
+
+class BacktestTest(unittest.TestCase):
+    def test_report_and_threshold_sweep(self):
+        def fetch(lat, lon, start, end):
+            core = LEVELLED if lat > LAT + 0.05 and start.startswith("2023") else BARE
+            return [scene(start, core=core, seed=1), scene(end, core=core, seed=int(start[:4]))]
+
+        events = [dict(label=name, lat=lat, lon=LON, damaged=hit, event_year=2023)
+                  for name, lat, hit in (("hit", LAT + 0.1, True), ("calm", LAT, False))]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "results.json"
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                rows = bt.run(events, out, fetch_fn=fetch, dem_fn=dome)
+            self.assertEqual(len(json.loads(out.read_text(encoding="utf-8"))["results"]), 2)
+        sweep = bt.sweep(rows)
+        self.assertEqual([r["z"] for r in sweep], [2.0, 2.5, 3.0, 3.5])
+        at3 = sweep[2]
+        self.assertEqual((at3["tp_k"], at3["fp_k"], at3["passes"]), (1, 0, True))
+        self.assertNotIn(str(int(LAT)) + ".", text.getvalue())
+
+    def test_offset_already_applied_is_not_subtracted_again(self):
+        asset = {"raster:bands": [{"scale": 0.0001, "offset": -0.1}]}
+        read = lambda applied: band_scale_offset({"properties": {"earthsearch:boa_offset_applied": applied}}, asset)
+        self.assertEqual((read(True), read(False)), ((0.0001, 0.0), (0.0001, -0.1)))
+        self.assertEqual(band_scale_offset({}, {}), (1.0, 0.0))
 
 
 if __name__ == "__main__":

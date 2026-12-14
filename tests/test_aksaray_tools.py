@@ -38,7 +38,7 @@ class TestAuditRules(unittest.TestCase):
         self.assertEqual(sw.finalist_score(base), round(1.0 + 1.4 + 0.5, 2))
         self.assertIsNone(sw.finalist_score({**base, "s2_dry_score": 0.3}))
         self.assertIsNone(sw.finalist_score({**base, "dem_iso_frac": 0.5}))
-        self.assertIsNone(sw.finalist_score({**base, "s2_bright_core": 0.25}))
+        self.assertIsNone(sw.finalist_score({**base, "s2_bright_core": 0.35}))
         self.assertIsNone(sw.finalist_score({**base, "s2_dry_score": None}))
 
 
