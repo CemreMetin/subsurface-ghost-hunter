@@ -1,37 +1,52 @@
-name: Nightly Subsurface Ghost Hunter
+name: Copernicus Subsurface Ghost Scan
 
 on:
   schedule:
-    # Run every night at 03:30 UTC (06:30 TRT)
-    - cron: '30 3 * * *'
+    # Her 3 günde bir 03:17 UTC (06:17 TR); küsuratlı dakika kuyruk yoğunluğundan kaçınır
+    - cron: '17 3 */3 * *'
   workflow_dispatch:
     inputs:
-      batch_tiles:
-        description: 'Number of 2x2 km tiles to scan in this run (default: 5, about 44 CDSE PU each)'
+      max_cells:
+        description: 'Number of unvisited 0-PU cells to scan (default: 2)'
         required: false
-        default: '5'
+        default: '2'
+        type: string
+      province:
+        description: 'Optional province prefix filter from coverage_grid.json (e.g. KAY, KON, ANK)'
+        required: false
+        default: ''
         type: string
       dry_run:
-        description: 'Dry run mode (skip commits and Telegram)'
+        description: 'Dry run mode (skip data-repo push and Telegram)'
         required: false
         default: false
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
-# A manual dispatch overlapping the nightly run would scan the same tiles and race on cursor.txt.
 concurrency:
-  group: nightly-ghost-hunt
+  group: copernicus-ghost-scan
   cancel-in-progress: false
 
 jobs:
   ghost-hunt:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
+    env:
+      # Bu repo herkese açık; aday koordinatları, PNG kesitler ve indirme kuyruğu yalnız özel repoda durur
+      HAS_DATA: ${{ secrets.DATA_REPO_TOKEN != '' }}
     steps:
-      - name: Checkout repository
+      - name: Checkout public code repository
         uses: actions/checkout@v4
+
+      - name: Checkout private data repository
+        if: env.HAS_DATA == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DATA_REPO || 'CemreMetin/subsurface-ghost-hunter-data' }}
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data_repo
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -45,36 +60,51 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-worker.txt
 
-      - name: Run 5-Year Multi-Temporal Ghost Scan
+      - name: Offline self-checks (broken code must fail loudly, not produce an empty run)
         env:
           PYTHONPATH: .
-          CDSE_CLIENT_ID: ${{ secrets.CDSE_CLIENT_ID }}
-          CDSE_CLIENT_SECRET: ${{ secrets.CDSE_CLIENT_SECRET }}
+        run: |
+          python -m pipeline.cloud_mound_hunter --self-check
+          python -m unittest discover -s tests -q
+
+      - name: Warn when the private data repo is not connected
+        if: env.HAS_DATA != 'true'
+        run: echo "::warning::DATA_REPO_TOKEN secret yok; 0-PU bulut taraması ve özel veri kaydı atlandı."
+
+      # Açık repoda Actions logları herkese görünür: detay log yalnız özel repoya yazılır, açık loga yalnızca [OZET] basılır
+      - name: Run 0-PU V8.1 Copernicus Subsurface Scan
+        if: ${{ !cancelled() && env.HAS_DATA == 'true' }}
+        env:
+          PYTHONPATH: .
+          DATA_REPO_DIR: data_repo
           TARGET_BBOX: ${{ secrets.TARGET_BBOX }}
-          # Optional; when set it replaces TARGET_BBOX (see pipeline/grid.py parse_corridors).
-          TARGET_CORRIDORS: ${{ secrets.TARGET_CORRIDORS }}
+          REGION_NAME: ${{ secrets.REGION_NAME }}
           COORD_SECRET: ${{ secrets.COORD_SECRET }}
           IGNORE_SALT: ${{ secrets.IGNORE_SALT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # Measured 40-45 PU per tile (7 bands, 06-08..07-12): 5 tiles x 30 nights ~ 6,500-6,800 PU,
-          # well under the 10,000 PU/month free CDSE quota.
-          BATCH_TILES: ${{ inputs.batch_tiles || '5' }}
+          MAX_CELLS: ${{ inputs.max_cells || '2' }}
+          PROVINCE_FILTER: ${{ inputs.province || '' }}
           DRY_RUN: ${{ inputs.dry_run || false }}
-        run: python -m pipeline.worker
-
-      - name: Commit encrypted candidates and cursor
-        # Also runs when the worker stopped early on an API error, so tiles finished before the
-        # failure (and their cursor position) are still committed.
-        if: ${{ !cancelled() && !inputs.dry_run }}
         run: |
+          log=data_repo/last_scan.log
+          python -m pipeline.cloud_mound_hunter > "$log" 2>&1 || { echo "Scan failed; see last_scan.log in the private data repo"; exit 1; }
+          grep '^\[OZET\]' "$log" || true
+
+      - name: Commit results to private data repository
+        if: ${{ always() && !cancelled() && env.HAS_DATA == 'true' && !inputs.dry_run }}
+        working-directory: data_repo
+        run: |
+          [ -d .git ] || exit 0
           git config user.name "Subsurface Ghost Bot"
           git config user.email "bot@users.noreply.github.com"
-          git add data/cursor*.txt
-          [ -d pending_candidates ] && git add pending_candidates/ || true
-          compgen -G "data/*.csv" > /dev/null && git add data/*.csv || true
+          for path in state.json candidates.json download_queue.json candidates pending_candidates last_scan.log; do
+            [ -e "$path" ] && git add "$path"
+          done
+          compgen -G "*.csv" > /dev/null && git add *.csv || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore: nightly subsurface ghost batch [skip ci]"
-            git pull --rebase
-            git push
+            # -q: commit ve push çıktısı yeni dosya adlarını (aday kimliklerini) açık loga yazmasın
+            git commit -q -m "chore: copernicus 0-PU scan update"
+            git pull -q --rebase >/dev/null 2>&1
+            git push -q >/dev/null 2>&1
           fi

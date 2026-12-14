@@ -10,6 +10,7 @@ import requests
 
 TOKEN_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 PROCESS_URL = "https://sh.dataspace.copernicus.eu/api/v1/process"
+CATALOG_ODATA_URL = "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
 
 # Ripening / early senescence, when the A3 known sites and the live Nigde benchmark show the strongest
 # persistent contrast; it ends before most July stubble. CDSE bills processing units per acquisition,
@@ -221,3 +222,74 @@ def fetch_multiyear_stack(
         return [], np.empty((0, 7, size, size), dtype=np.float32), None
 
     return collected_years, np.stack(arrays, axis=0), transform
+
+
+def fetch_recent_clear_scenes(
+    bbox: Tuple[float, float, float, float],
+    *,
+    days_back: int = 10,
+    max_cloud_cover: float = 20.0,
+    top: int = 25,
+) -> Optional[List[dict]]:
+    """
+    Query the free (0-PU) public CDSE OData Catalog for recent cloud-free Sentinel-2 L2A
+    acquisitions intersecting `bbox`.
+
+    Returns a list of lightweight dicts `[{"scene_id", "sensing_date", "cloud_cover"}]`,
+    or `None` on transient API/network errors (so callers never mark scenes as rejected on error).
+    Never logs coordinates or response payloads.
+    """
+    from datetime import timedelta
+
+    min_lon, min_lat, max_lon, max_lat = bbox
+    end_dt = datetime.now(timezone.utc)
+    start_dt = end_dt - timedelta(days=max(1, int(days_back)))
+    wkt = (
+        f"POLYGON(({min_lon:.5f} {min_lat:.5f},{max_lon:.5f} {min_lat:.5f},"
+        f"{max_lon:.5f} {max_lat:.5f},{min_lon:.5f} {max_lat:.5f},{min_lon:.5f} {min_lat:.5f}))"
+    )
+    odata_filter = (
+        "Collection/Name eq 'SENTINEL-2' "
+        "and Attributes/OData.CSC.StringAttribute/any(att:att/Name eq 'productType' and att/OData.CSC.StringAttribute/Value eq 'S2MSI2A') "
+        f"and Attributes/OData.CSC.DoubleAttribute/any(att:att/Name eq 'cloudCover' and att/OData.CSC.DoubleAttribute/Value le {float(max_cloud_cover):.1f}) "
+        f"and ContentDate/Start gt {start_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+        f"and ContentDate/Start lt {end_dt.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+        f"and OData.CSC.Intersects(area=geography'SRID=4326;{wkt}')"
+    )
+    params = {
+        "$filter": odata_filter,
+        "$orderby": "ContentDate/Start desc",
+        "$top": str(int(top)),
+        "$expand": "Attributes",
+    }
+    try:
+        resp = requests.get(CATALOG_ODATA_URL, params=params, timeout=25)
+        if not resp.ok:
+            return None
+        payload = resp.json()
+    except (requests.RequestException, ValueError):
+        return None
+
+    scenes: List[dict] = []
+    for item in payload.get("value", []):
+        scene_id = str(item.get("Name") or item.get("Id") or "").strip()
+        if not scene_id:
+            continue
+        start_iso = str((item.get("ContentDate") or {}).get("Start") or "")
+        sensing_date = start_iso[:10] if len(start_iso) >= 10 else ""
+        cloud = None
+        for att in item.get("Attributes") or []:
+            if att.get("Name") == "cloudCover":
+                try:
+                    cloud = float(att.get("Value"))
+                except (TypeError, ValueError):
+                    cloud = None
+                break
+        scenes.append(
+            {
+                "scene_id": scene_id,
+                "sensing_date": sensing_date,
+                "cloud_cover": cloud,
+            }
+        )
+    return scenes

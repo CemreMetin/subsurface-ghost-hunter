@@ -1,0 +1,57 @@
+name: Sunday Copernicus Digest
+
+on:
+  schedule:
+    # Her Pazar 09:00 UTC (12:00 TR)
+    - cron: '0 9 * * 0'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run mode (print preview without sending to Telegram)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copernicus-sunday-digest
+  cancel-in-progress: false
+
+jobs:
+  sunday-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HAS_DATA: ${{ secrets.DATA_REPO_TOKEN != '' }}
+    steps:
+      - name: Checkout public code repository
+        uses: actions/checkout@v4
+
+      - name: Checkout private data repository
+        if: env.HAS_DATA == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DATA_REPO || 'CemreMetin/subsurface-ghost-hunter-data' }}
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: data_repo
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+
+      - name: Warn when the private data repo is not connected
+        if: env.HAS_DATA != 'true'
+        run: echo "::warning::DATA_REPO_TOKEN secret yok; haftalık özet gönderilemedi."
+
+      - name: Send Sunday 12:00 TR Telegram Digest
+        if: env.HAS_DATA == 'true'
+        env:
+          PYTHONPATH: .
+          DATA_REPO_DIR: data_repo
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          pip install -q requests opencv-python-headless numpy
+          python -m pipeline.sunday_digest
