@@ -1,5 +1,6 @@
 import datetime
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -23,6 +24,9 @@ from pipeline.cloud_mound_hunter import (
     download_bbox_for_point,
     format_download_hint,
     run_cloud_hunt,
+    SceneReadError,
+    _audit_mound_0pu,
+    _load_target_cells,
     self_check as mound_self_check,
 )
 from pipeline.sunday_digest import collect_weekly_metrics, run_digest
@@ -334,6 +338,70 @@ class TestAutonomousPipeline(unittest.TestCase):
             self.assertIn("subsurface-ghost-hunter-data", caption)
             self.assertNotIn("38.67543", caption)
             self.assertNotIn("35.37123", caption)
+
+    @staticmethod
+    def _grid(tmp: str, *cells: tuple) -> None:
+        rows = [{"code": code, "status": status, "bbox": [35.0, 38.0, 35.1, 38.1]} for code, status in cells]
+        grid = {"provinces": [{"prefix": "KAY", "province": "Kayseri", "cells": rows}]}
+        (Path(tmp) / "coverage_grid.json").write_text(json.dumps(grid), encoding="utf-8")
+
+    def test_surveyed_grid_statuses_are_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._grid(tmp, ("A", "DONE"), ("B", "DONE_V81"), ("C", "DEM_DONE"), ("D", "PARTIAL_V81"), ("E", "PENDING"))
+            self.assertEqual([c["code"] for c in _load_target_cells(PrivateDataStore(tmp))], ["D", "E"])
+
+    def test_deferred_cell_does_not_block_queue_and_finished_cells_survive_a_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._grid(tmp, ("A", "PENDING"), ("B", "PENDING"), ("C", "PENDING"))
+            seen = []
+
+            def scan(_store, _state, cell, _png, **_kw):
+                seen.append(cell["code"])
+                if cell["code"] == "A":
+                    raise SceneReadError("boom")
+                if cell["code"] == "C":
+                    raise KeyboardInterrupt  # stands in for a killed job
+                return [{"id": "x1", "region": "Kayseri", "kind": "k", "size_label": "s",
+                         "confidence_pct": 80, "multi_pass_count": 3}], [{"id": "x1"}], 1
+
+            with (
+                mock.patch("pipeline.cloud_mound_hunter._scan_cell", side_effect=scan),
+                mock.patch("pipeline.cloud_mound_hunter.send_telegram_photo") as tg,
+                redirect_stdout(io.StringIO()),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                run_cloud_hunt(data_repo_dir=tmp, max_cells=2)
+
+            store = PrivateDataStore(tmp)
+            state = store.load_state()
+            self.assertEqual(seen, ["A", "B", "C"])
+            self.assertTrue(store.is_scene_processed(state, "cell:B"))
+            self.assertFalse(store.is_scene_processed(state, "cell:A"))
+            self.assertEqual(state["deferred_cells"], {"A": 1})
+            self.assertEqual(state["recent_runs"][-1]["tiles_scanned"], 1)
+            self.assertEqual([c["id"] for c in store.load_candidates()], ["x1"])
+            tg.assert_called_once()
+
+            seen.clear()
+            with (
+                mock.patch("pipeline.cloud_mound_hunter._scan_cell",
+                           side_effect=lambda _s, _st, cell, _p, **_k: seen.append(cell["code"]) or ([], [], 0)),
+                redirect_stdout(io.StringIO()),
+            ):
+                run_cloud_hunt(data_repo_dir=tmp, max_cells=2)
+            self.assertEqual(seen, ["C", "A"])  # the deferred cell went to the back
+            self.assertEqual(PrivateDataStore(tmp).load_state()["deferred_cells"], {})
+
+    def test_unreadable_sentinel2_is_not_reported_as_no_trace(self) -> None:
+        item = {"id": "S2"}
+        cases = (
+            {"search": mock.Mock(side_effect=OSError)},
+            {"search": mock.Mock(return_value=[item]), "read_6band": mock.Mock(side_effect=OSError)},
+            {"search": mock.Mock(return_value=[])},
+        )
+        for patches in cases:
+            with mock.patch.multiple("pipeline.cloud_mound_hunter", **patches), self.assertRaises(SceneReadError):
+                _audit_mound_0pu(38.0, 35.0)
 
 
 if __name__ == "__main__":

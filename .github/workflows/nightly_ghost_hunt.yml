@@ -73,7 +73,11 @@ jobs:
 
       # Açık repoda Actions logları herkese görünür: detay log yalnız özel repoya yazılır, açık loga yalnızca [OZET] basılır
       - name: Run 0-PU V8.1 Copernicus Subsurface Scan
-        if: ${{ !cancelled() && env.HAS_DATA == 'true' }}
+        id: scan
+        # No status function here, so the implicit success() keeps a red test run from scanning
+        if: env.HAS_DATA == 'true'
+        # A step timeout (unlike the job timeout) still lets the commit step save finished cells
+        timeout-minutes: 35
         env:
           PYTHONPATH: .
           DATA_REPO_DIR: data_repo
@@ -92,7 +96,7 @@ jobs:
           grep '^\[OZET\]' "$log" || true
 
       - name: Commit results to private data repository
-        if: ${{ always() && !cancelled() && env.HAS_DATA == 'true' && !inputs.dry_run }}
+        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' && env.HAS_DATA == 'true' && !inputs.dry_run }}
         working-directory: data_repo
         run: |
           [ -d .git ] || exit 0

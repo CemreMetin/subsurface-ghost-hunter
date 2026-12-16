@@ -11,6 +11,8 @@ triage_logs/
 *.SAFE
 *.SAFE/
 data_repo/
+# Candidate image chips can be geolocated by field pattern (Law No. 2863)
+pending_candidates/
 *.png
 !journal/figures/*.png
 copernicus_sentinel_pazar_otomasyonu_mimarisi.md

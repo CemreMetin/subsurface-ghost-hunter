@@ -112,3 +112,9 @@
 - `ABCR_PROTOCOL.md`: class C split into `C-S2` (whole mound) and `C-VIS` (10-25 m pits, visual).
 - Tests: 129 -> 131 offline.
 - Measured on 11 controls before/after: bright rises 0.100 (now 0.11-0.21, all pass either cut); dry gates 7/11 -> 8/11 pass.
+
+## 2026-12-16 — Claude Sonnet 5.5 — Cloud hunter hardening
+
+- CI: matplotlib in worker requirements; a failed test step no longer scans or pushes.
+- Hunter: skips DONE_V81/DEM_DONE, deferred cells go to the back, unreadable Sentinel-2 defers the cell, saves per cell.
+- `pending_candidates/*.npz` untracked (still in git history). Tests 131 -> 134.

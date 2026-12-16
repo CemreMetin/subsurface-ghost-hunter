@@ -36,7 +36,7 @@ from benchmarks.s1_bare_soil import N, masks, search
 from core.crypto import coord_hash, require_secret
 from core.data_store import FIELD_PACK_TARGET, PrivateDataStore, render_mound_png, utc_now_iso
 from core.notifier import format_candidate_alert, send_telegram_photo
-from pipeline.dem import DemError, find_plain_mounds, load_dem
+from pipeline.dem import find_plain_mounds, load_dem
 from pipeline.grid import generate_grid_tiles, parse_bbox
 from pipeline.inventory import fetch_inventory, match_inventory, unlisted_status
 from pipeline.worldcover import landcover_fractions, landcover_veto
@@ -54,6 +54,7 @@ from tools.champions_audit import AUDIT_YEARS, indices, pers_dry, read_6band, vo
 
 DEFAULT_REGION_NAME = "Orta Anadolu"
 MIN_PERS_DRY_YEARS = 3
+SKIP_STATUSES = {"DONE", "DONE_V81", "DEM_DONE"}
 DOWNLOAD_HALF_KM = 2.0
 
 
@@ -115,7 +116,7 @@ def _load_target_cells(
             if pref and p_code != pref:
                 continue
             for cell in prov.get("cells", []):
-                if str(cell.get("status", "")).upper() == "DONE":
+                if str(cell.get("status", "")).upper() in SKIP_STATUSES:
                     continue
                 bbox = cell.get("bbox")
                 if not bbox or len(bbox) != 4:
@@ -157,10 +158,14 @@ def _stretch_s2_rgb(scenes: Sequence[Dict[str, np.ndarray]]) -> np.ndarray:
     return np.clip(gamma * 255.0, 0, 255).astype(np.uint8)
 
 
-def _audit_mound_0pu(lat: float, lon: float) -> Optional[Dict[str, Any]]:
+class SceneReadError(RuntimeError):
+    """Sentinel-2 could not be read: unknown, not "no trace". The cell must be retried."""
+
+
+def _audit_mound_0pu(lat: float, lon: float) -> Dict[str, Any]:
     """
     Run 5-year (AUDIT_YEARS) 0-PU AWS Sentinel-2 audit for one unlisted isolated mound.
-    Returns audit metrics + visual arrays, or None if no scenes could be read.
+    Returns audit metrics + visual arrays; raises SceneReadError on any failed or empty read.
     """
     core, ring = masks(N)
     yr_ndmi: List[Optional[float]] = []
@@ -171,17 +176,15 @@ def _audit_mound_0pu(lat: float, lon: float) -> Optional[Dict[str, Any]]:
     for year in AUDIT_YEARS:
         try:
             items = search(lat, lon, f"{year}-08-01", f"{year}-09-30")
-        except Exception:
-            yr_ndmi.append(None)
-            yr_bsi.append(None)
-            continue
+        except Exception as exc:
+            raise SceneReadError(exc.__class__.__name__) from None
         yr_scenes = []
         for it in items:
             sid = str(it.get("id", ""))
             try:
                 sc = read_6band(it, lat, lon)
-            except Exception:
-                sc = None
+            except Exception as exc:
+                raise SceneReadError(exc.__class__.__name__) from None
             if sc is not None:
                 yr_scenes.append(sc)
                 if sid:
@@ -198,7 +201,7 @@ def _audit_mound_0pu(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             yr_bsi.append(None)
 
     if not all_scenes:
-        return None
+        raise SceneReadError("no scenes")
 
     idx5 = indices(all_scenes)
     z5 = {k: float(ring_z(idx5[k][core], idx5[k][ring])) for k in ("NDMI", "BSI", "TCB", "TCW", "VIS")}
@@ -277,6 +280,131 @@ def self_check() -> None:
     print("[SELF_CHECK] cloud_mound_hunter OK")
 
 
+def _scan_cell(
+    store: PrivateDataStore,
+    state: Dict[str, Any],
+    cell: Dict[str, Any],
+    png_map: Dict[str, bytes],
+    *,
+    dry_run: bool,
+) -> Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]], int]]:
+    """(candidates, downloads, clear_passes) for one cell; None when the inventory is incomplete."""
+    cell_code = cell["code"]
+    cell_region = cell["region"]
+    cell_bbox = cell["bbox"]
+    mounds = find_plain_mounds(cell_bbox, mask_landcover=True)
+    inv_records, inv_statuses = fetch_inventory(cell_bbox)
+    # Fail-closed: if OSM or Wikidata failed for this cell, do NOT mark cell as processed.
+    if unlisted_status(inv_statuses) != "UNLISTED":
+        return None
+
+    candidates: List[Dict[str, Any]] = []
+    downloads: List[Dict[str, Any]] = []
+    clear_passes = 0
+    for m in mounds:
+        m_lat = float(m["lat"])
+        m_lon = float(m["lon"])
+        m_height = float(m["height_m"])
+
+        wc = landcover_fractions(m_lat, m_lon)
+        if landcover_veto(wc, WC_BUILT_MAX, WC_TREE_MAX, WC_WATER_MAX):
+            continue
+
+        match = match_inventory(m_lat, m_lon, inv_records, radius_m=INV_RADIUS_M)
+        if match is not None:
+            continue
+
+        iso = dem_isolation(m_lat, m_lon)
+        if iso < ISO_MIN:
+            continue
+
+        audit = _audit_mound_0pu(m_lat, m_lon)
+
+        for sid in audit["scene_ids"]:
+            s_key = f"s2:{sid}"
+            if not store.is_scene_processed(state, s_key):
+                store.mark_scene_processed(state, s_key)
+                clear_passes += 1
+
+        if (
+            audit["volcanic"]
+            or audit["n_dry"] < MIN_PERS_DRY_YEARS
+            or audit["dry_score"] < DRY_MIN
+            or audit["bright_core"] > BRIGHT_MAX
+        ):
+            continue
+
+        cid = _candidate_id(m_lat, m_lon)
+        rel_png = f"candidates/png/{cid}.png"
+        png_bytes = render_mound_png(
+            audit["rgb_u8"],
+            audit["bsi_map"],
+            audit["ndmi_map"],
+            audit["dem_map"],
+            out_path=None if dry_run else (store.root / rel_png),
+        )
+        png_map[cid] = png_bytes
+        dl_bbox = download_bbox_for_point(m_lat, m_lon)
+        dl_hint = format_download_hint(m_lat, m_lon, cell_code=cell_code)
+        conf = _mound_confidence_pct(m_height, iso, audit["dry_score"], audit["n_dry"])
+        size_lbl = f"+{m_height:.1f} m, çevre izolasyonu %{int(round(iso * 100))}"
+
+        candidates.append(
+            {
+                "id": cid,
+                "detected_at": utc_now_iso(),
+                "cell": cell_code,
+                "region": cell_region,
+                "lat": round(m_lat, 6),
+                "lon": round(m_lon, 6),
+                "kind": "Düzleşmiş olası bir höyük",
+                "size_label": size_lbl,
+                "height_m": round(m_height, 2),
+                "iso_frac": round(float(iso), 3),
+                "dry_score": audit["dry_score"],
+                "confidence_pct": conf,
+                "multi_pass_count": audit["n_dry"],
+                "download_bbox": list(dl_bbox),
+                "download_hint": dl_hint,
+                "png_path": rel_png,
+                "status": "pending",
+            }
+        )
+        downloads.append(
+            {
+                "id": cid,
+                "cell": cell_code,
+                "region": cell_region,
+                "lat": round(m_lat, 6),
+                "lon": round(m_lon, 6),
+                "download_bbox": list(dl_bbox),
+                "sources": ["gezgin.gov.tr (GÖKTÜRK-2 L3B 2.5m)", "CAST 1968 CORONA KH-4B"],
+                "added_at": utc_now_iso(),
+                "status": "to_download",
+            }
+        )
+
+    return candidates, downloads, clear_passes
+
+
+def _send_alerts(store: PrivateDataStore, records: List[Dict[str, Any]], png_map: Dict[str, bytes]) -> None:
+    pending_total = store.pending_count()
+    for idx, rec in enumerate(records):
+        caption = format_candidate_alert(
+            region=rec["region"],
+            candidate_id=rec["id"],
+            cell_code=rec.get("cell", ""),
+            kind=rec["kind"],
+            size_label=rec["size_label"],
+            confidence_pct=rec["confidence_pct"],
+            multi_pass_count=rec["multi_pass_count"],
+            pack_count=max(1, pending_total - len(records) + idx + 1),
+            pack_target=FIELD_PACK_TARGET,
+            html_mode=True,
+        )
+        send_telegram_photo(caption, photo_bytes=png_map.get(rec["id"]), parse_mode="HTML", dry_run=False)
+
+
 def run_cloud_hunt(
     *,
     data_repo_dir: str,
@@ -297,162 +425,63 @@ def run_cloud_hunt(
         return {"cells_scanned": 0, "clear_passes": 0, "candidates_found": 0, "cells_retried": 0}
 
     pending_cells = [c for c in cells if not store.is_scene_processed(state, f"cell:{c['code']}")]
-    batch = pending_cells[: max(1, int(max_cells))]
+    deferred = state.setdefault("deferred_cells", {})
+    # Previously deferred cells go to the back of the queue (stable sort keeps grid order otherwise)
+    pending_cells.sort(key=lambda c: int(deferred.get(c["code"], 0)))
+    wanted = max(1, int(max_cells))
 
     cells_scanned = 0
     cells_retried = 0
     new_clear_passes = 0
+    candidates_found = 0
     new_candidates: List[Dict[str, Any]] = []
-    new_downloads: List[Dict[str, Any]] = []
     png_map: Dict[str, bytes] = {}
+    run_entry: Optional[Dict[str, Any]] = None
 
-    for cell in batch:
+    # A deferred cell does not use up a slot; the attempt cap bounds the runtime during an outage
+    for cell in pending_cells[: wanted * 3]:
+        if cells_scanned >= wanted:
+            break
         cell_code = cell["code"]
-        cell_region = cell["region"]
-        cell_bbox = cell["bbox"]
+        added: List[Dict[str, Any]] = []
         try:
-            mounds = find_plain_mounds(cell_bbox, mask_landcover=True)
-        except (DemError, Exception):
+            result = _scan_cell(store, state, cell, png_map, dry_run=dry_run)
+            reason = "envanter eksik"
+        except Exception as exc:  # class name only: messages may carry URLs or coordinates
+            result, reason = None, exc.__class__.__name__
+
+        if result is None:
             cells_retried += 1
-            continue
+            deferred[cell_code] = int(deferred.get(cell_code, 0)) + 1
+            print(f"[OZET] Hücre ertelendi: {reason}")
+        else:
+            candidates, downloads, clear_passes = result
+            cells_scanned += 1
+            new_clear_passes += clear_passes
+            new_candidates.extend(candidates)
+            deferred.pop(cell_code, None)
+            store.mark_scene_processed(state, f"cell:{cell_code}", candidates_found=len(candidates))
 
-        try:
-            inv_records, inv_statuses = fetch_inventory(cell_bbox)
-        except Exception:
-            cells_retried += 1
-            continue
-
-        # Fail-closed: if OSM or Wikidata failed for this cell, do NOT mark cell as processed.
-        if unlisted_status(inv_statuses) != "UNLISTED":
-            cells_retried += 1
-            continue
-
-        cell_hits = 0
-        for m in mounds:
-            m_lat = float(m["lat"])
-            m_lon = float(m["lon"])
-            m_height = float(m["height_m"])
-
-            wc = landcover_fractions(m_lat, m_lon)
-            if landcover_veto(wc, WC_BUILT_MAX, WC_TREE_MAX, WC_WATER_MAX):
-                continue
-
-            match = match_inventory(m_lat, m_lon, inv_records, radius_m=INV_RADIUS_M)
-            if match is not None:
-                continue
-
-            iso = dem_isolation(m_lat, m_lon)
-            if iso < ISO_MIN:
-                continue
-
-            audit = _audit_mound_0pu(m_lat, m_lon)
-            if audit is None:
-                continue
-
-            for sid in audit["scene_ids"]:
-                s_key = f"s2:{sid}"
-                if not store.is_scene_processed(state, s_key):
-                    store.mark_scene_processed(state, s_key)
-                    new_clear_passes += 1
-
-            if (
-                audit["volcanic"]
-                or audit["n_dry"] < MIN_PERS_DRY_YEARS
-                or audit["dry_score"] < DRY_MIN
-                or audit["bright_core"] > BRIGHT_MAX
-            ):
-                continue
-
-            cid = _candidate_id(m_lat, m_lon)
-            rel_png = f"candidates/png/{cid}.png"
-            png_bytes = render_mound_png(
-                audit["rgb_u8"],
-                audit["bsi_map"],
-                audit["ndmi_map"],
-                audit["dem_map"],
-                out_path=None if dry_run else (store.root / rel_png),
+        # Saved after every cell, so a timeout or crash later in the run loses nothing
+        if not dry_run:
+            if result is not None:
+                added = store.append_candidates(candidates)
+                store.append_download_queue(downloads)
+                candidates_found += len(added)
+            if run_entry is None:
+                store.record_run(state, clear_passes=0, tiles_scanned=0, candidates_found=0)
+                run_entry = state["recent_runs"][-1]
+            run_entry.update(
+                clear_passes=new_clear_passes,
+                tiles_scanned=cells_scanned,
+                candidates_found=candidates_found,
+                status="partial" if cells_retried else "ok",
             )
-            png_map[cid] = png_bytes
-            dl_bbox = download_bbox_for_point(m_lat, m_lon)
-            dl_hint = format_download_hint(m_lat, m_lon, cell_code=cell_code)
-            conf = _mound_confidence_pct(m_height, iso, audit["dry_score"], audit["n_dry"])
-            size_lbl = f"+{m_height:.1f} m, çevre izolasyonu %{int(round(iso * 100))}"
-
-            new_candidates.append(
-                {
-                    "id": cid,
-                    "detected_at": utc_now_iso(),
-                    "cell": cell_code,
-                    "region": cell_region,
-                    "lat": round(m_lat, 6),
-                    "lon": round(m_lon, 6),
-                    "kind": "Düzleşmiş olası bir höyük",
-                    "size_label": size_lbl,
-                    "height_m": round(m_height, 2),
-                    "iso_frac": round(float(iso), 3),
-                    "dry_score": audit["dry_score"],
-                    "confidence_pct": conf,
-                    "multi_pass_count": audit["n_dry"],
-                    "download_bbox": list(dl_bbox),
-                    "download_hint": dl_hint,
-                    "png_path": rel_png,
-                    "status": "pending",
-                }
-            )
-            new_downloads.append(
-                {
-                    "id": cid,
-                    "cell": cell_code,
-                    "region": cell_region,
-                    "lat": round(m_lat, 6),
-                    "lon": round(m_lon, 6),
-                    "download_bbox": list(dl_bbox),
-                    "sources": ["gezgin.gov.tr (GÖKTÜRK-2 L3B 2.5m)", "CAST 1968 CORONA KH-4B"],
-                    "added_at": utc_now_iso(),
-                    "status": "to_download",
-                }
-            )
-            cell_hits += 1
-
-        cells_scanned += 1
-        store.mark_scene_processed(state, f"cell:{cell_code}", candidates_found=cell_hits)
+            store.save_state(state)
+            _send_alerts(store, added, png_map)
         gc.collect()
 
-    added_records: List[Dict[str, Any]] = []
-    if not dry_run:
-        added_records = store.append_candidates(new_candidates)
-        store.append_download_queue(new_downloads)
-        store.record_run(
-            state,
-            clear_passes=new_clear_passes,
-            tiles_scanned=cells_scanned,
-            candidates_found=len(added_records),
-            status="partial" if cells_retried else "ok",
-        )
-        store.save_state(state)
-
-        pending_total = store.pending_count()
-        for idx, rec in enumerate(added_records):
-            pack_num = max(1, pending_total - len(added_records) + idx + 1)
-            caption = format_candidate_alert(
-                region=rec["region"],
-                candidate_id=rec["id"],
-                cell_code=rec.get("cell", ""),
-                kind=rec["kind"],
-                size_label=rec["size_label"],
-                confidence_pct=rec["confidence_pct"],
-                multi_pass_count=rec["multi_pass_count"],
-                pack_count=pack_num,
-                pack_target=FIELD_PACK_TARGET,
-                html_mode=True,
-            )
-            send_telegram_photo(
-                caption,
-                photo_bytes=png_map.get(rec["id"]),
-                parse_mode="HTML",
-                dry_run=False,
-            )
-    else:
+    if dry_run:
         for rec in new_candidates[:1]:
             preview = format_candidate_alert(
                 region=rec["region"],
@@ -471,7 +500,7 @@ def run_cloud_hunt(
     summary = {
         "cells_scanned": cells_scanned,
         "clear_passes": new_clear_passes,
-        "candidates_found": len(added_records) if not dry_run else len(new_candidates),
+        "candidates_found": candidates_found if not dry_run else len(new_candidates),
         "cells_retried": cells_retried,
     }
     print(
