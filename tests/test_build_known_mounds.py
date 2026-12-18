@@ -9,6 +9,7 @@ from tools.build_known_mounds import (
     build_known_mounds,
     deduplicate_mounds,
     is_mound_record,
+    load_grid_cells,
     main,
 )
 
@@ -100,6 +101,17 @@ class BuildKnownMoundsTests(unittest.TestCase):
 
             written = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(written["count"], 1)
+
+
+    def test_load_grid_cells_reads_real_province_schema(self):
+        with tempfile.TemporaryDirectory() as td:
+            grid = Path(td) / "grid.json"
+            grid.write_text(json.dumps({"provinces": [
+                {"prefix": "NIG", "cells": [{"code": "NIG-A1", "bbox": [34.0, 38.0, 34.2, 38.2]}]},
+                {"prefix": "AKS", "cells": [{"code": "AKS-A1", "bbox": [33.0, 38.0, 33.2, 38.2]}]},
+            ]}), encoding="utf-8")
+            self.assertEqual(len(load_grid_cells(grid)), 2)
+            self.assertEqual([c["code"] for c in load_grid_cells(grid, ["nig"])], ["NIG-A1"])
 
 
 if __name__ == "__main__":

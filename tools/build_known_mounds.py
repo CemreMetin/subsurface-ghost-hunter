@@ -67,7 +67,7 @@ def deduplicate_mounds(records: Sequence[Dict], radius_m: float = DEDUP_RADIUS_M
 
 
 def _province_code(cell: Dict) -> str:
-    cid = str(cell.get("id") or cell.get("cell_id") or "")
+    cid = str(cell.get("code") or cell.get("id") or cell.get("cell_id") or "")
     if "-" in cid:
         return cid.split("-", 1)[0].upper()
     return str(cell.get("province") or "UNK").upper()[:3]
@@ -84,7 +84,12 @@ def _cell_bbox(cell: Dict) -> Optional[Tuple[float, float, float, float]]:
 
 def load_grid_cells(grid_path: Path, provinces: Optional[Sequence[str]] = None) -> List[Dict]:
     raw = json.loads(Path(grid_path).read_text(encoding="utf-8"))
-    cells = raw if isinstance(raw, list) else raw.get("cells", [])
+    if isinstance(raw, list):
+        cells = raw
+    elif "provinces" in raw:  # real coverage_grid.json: provinces[].cells[]
+        cells = [c for prov in raw["provinces"] for c in prov.get("cells", [])]
+    else:
+        cells = raw.get("cells", [])
     wanted = {p.upper() for p in provinces} if provinces else None
     out = []
     for cell in cells:
@@ -148,7 +153,7 @@ def _make_worldcover_checker() -> Callable[[float, float], bool]:
     from pipeline.worldcover import landcover_fractions
 
     def _check(lat: float, lon: float) -> bool:
-        fracs = landcover_fractions(lat, lon, radius_m=100.0)
+        fracs = landcover_fractions(lat, lon, r_core_m=100.0)
         return bool(fracs and float(fracs.get("built_frac", 0.0)) >= BUILT_FRAC_THRESHOLD)
 
     return _check
