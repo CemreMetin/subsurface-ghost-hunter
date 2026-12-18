@@ -15,6 +15,7 @@ data_repo/
 pending_candidates/
 *.png
 !journal/figures/*.png
+!docs/paper/figures/*.png
 copernicus_sentinel_pazar_otomasyonu_mimarisi.md
 data/benchmark_cache/
 data/dem_cache/
