@@ -21,8 +21,8 @@ CACHE_VERSION = "v2"
 WIKIDATA_URL = "https://query.wikidata.org/sparql"
 VICI_URL = "https://vici.org/data.php"
 SITE_TYPES = ("Q839954", "Q575759", "Q15661340", "Q34023")  # archaeological site, tell, ancient city, tumulus
-# Many Anatolian mounds are mapped in OSM as natural=peak named "... Höyük"; those are sites, not hills.
-MOUND_NAME = re.compile(r"h[öo]y[üu]k|tell|t[üu]m[üu]l[üu]s|tumulus", re.IGNORECASE)
+# Many Anatolian mounds are mapped in OSM as natural=peak named "... Höyük / Höyüğü / Hüyük"; those are sites, not hills.
+MOUND_NAME = re.compile(r"h[öoüu]y[üu][kğg]|tell|t[üu]m[üu]l[üu]s|tumulus", re.IGNORECASE)
 
 Bbox = Tuple[float, float, float, float]
 

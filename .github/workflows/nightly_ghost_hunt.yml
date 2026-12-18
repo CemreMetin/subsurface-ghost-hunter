@@ -102,7 +102,7 @@ jobs:
           [ -d .git ] || exit 0
           git config user.name "Subsurface Ghost Bot"
           git config user.email "bot@users.noreply.github.com"
-          for path in state.json candidates.json download_queue.json candidates pending_candidates last_scan.log; do
+          for path in state.json candidates.json download_queue.json candidates pending_candidates heritage last_scan.log; do
             [ -e "$path" ] && git add "$path"
           done
           compgen -G "*.csv" > /dev/null && git add *.csv || true
