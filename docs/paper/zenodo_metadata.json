@@ -1,0 +1,34 @@
+{
+  "title": "Zero-Cost Open-Data Screening and Disturbance Monitoring of Central Anatolian Mounds: Negative Optical Results, a Three-Province Elevation Funnel, and a Law No. 2863 Privacy Architecture",
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "creators": [
+    {
+      "name": "Karademir, Cemre Metin",
+      "orcid": "0009-0009-1407-9980"
+    }
+  ],
+  "description": "A zero-cost, open-data remote-sensing screening and heritage-monitoring pipeline evaluated across Niğde (30 cells), Aksaray (20 cells), and Nevşehir (16 cells) in Central Anatolia under Türkiye Law No. 2863. Documents nine pre-registered negative optical experiments (S1-S7, L1, out-of-region DEM), a 0-PU Copernicus GLO-30 DEM + ESA WorldCover + AWS Sentinel-2 funnel that blindly surfaced three genuine mounds absent from open digital inventories (Çiller Höyük, Varavan Höyük, Kızılözhöyüğü) with zero confirmed new discoveries, and a pre-registered 15-site Class C disturbance backtest establishing the physical split between whole-mound Sentinel-2 watch (C-S2) and sub-3 m visual pit verification (C-VIS).",
+  "access_right": "open",
+  "license": "cc-by-4.0",
+  "keywords": [
+    "Central Anatolia",
+    "archaeological remote sensing",
+    "negative results",
+    "Copernicus GLO-30 DEM",
+    "Sentinel-2",
+    "GÖKTÜRK-2",
+    "CORONA",
+    "heritage monitoring",
+    "Law No. 2863"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/CemreMetin/subsurface-ghost-hunter",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    }
+  ],
+  "version": "0.3.0",
+  "language": "eng"
+}
