@@ -246,7 +246,7 @@ Three broader lessons emerge for open-source archaeological remote sensing:
 ## References
 
 - **Bewley, R., Wilson, A., Kennedy, D., Mattingly, D., Banks, R., Bishop, M., Bradbury, J., Cunliffe, E., Fradley, M., Jennings, R., Mason, R., Rayne, L., Sterry, M., Sheldrick, N., & Zerbini, A. (2016).** Endangered Archaeology in the Middle East and North Africa: Introducing the EAMENA Project. *CAA2015*, 919–932.
-- **Brughmans, T., de Soto, P., Pažout, A., & Bjerregaard Vahlstrup, P. (2025).** *Itiner-e: A high-resolution dataset of roads of the Roman Empire*.
+- **de Soto, P., Pažout, A., Brughmans, T., Bjerregaard Vahlstrup, P., et al. (2025).** Itiner-e: A high-resolution dataset of roads of the Roman Empire. *Scientific Data*, 12, 1731. https://doi.org/10.1038/s41597-025-06140-z
 - **European Space Agency / Airbus (2021).** *Copernicus Global and European Digital Elevation Model (GLO-30)*. Open AWS Registry.
 - **Republic of Türkiye (1983).** *Kültür ve Tabiat Varlıklarını Koruma Kanunu* (Law No. 2863 on the Protection of Cultural and Natural Property).
 - **Shi, T., & Xu, H. (2019).** Derivation of Tasseled Cap Transformation Coefficients for Sentinel-2 MSI At-Sensor Reflectance Data. *IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing*, 12(10), 4038–4048.
