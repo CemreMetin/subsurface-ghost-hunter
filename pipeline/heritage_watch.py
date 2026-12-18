@@ -245,6 +245,9 @@ def _change_png(current: Sequence[Scene], previous: Dict[int, Sequence[Scene]], 
     render_change_png(_stretch_s2_rgb(old), _stretch_s2_rgb(current), *deltas, out_path=out_path)
 
 
+DONE_STATUSES = {"B2_CANDIDATE", "NO_CHANGE", "ALERT", "OVER_BUDGET"}  # resumable within a year; errors and thin data retry
+
+
 def run_watch(
     data_repo: str | Path,
     *,
@@ -253,6 +256,7 @@ def run_watch(
     max_k: int = 5,
     urgent_days: int = 0,
     dry_run: bool = False,
+    max_sites: int = 0,
     today: Optional[datetime.date] = None,
     fetch_fn: Callable = fetch_scenes,
     dem_fn: Callable = site_dem,
@@ -264,41 +268,68 @@ def run_watch(
     records = _read_json(out_dir / "status.json")
     year, spans = windows(today or datetime.date.today(), urgent_days)
     targets = load_targets(store.root, province)
-    summary = dict(targets=len(targets), scored=0, b2=0, insufficient=0, errors=0, locked=0, alerts=0, over_budget=0)
+    summary = dict(targets=len(targets), scored=0, b2=0, insufficient=0, errors=0, locked=0, alerts=0, over_budget=0, resumed=0)
     hits: Dict[bool, List[Tuple]] = {False: [], True: []}  # main queue / built_on_mound queue
+    fetched = 0
+
+    def checkpoint() -> None:  # a killed run keeps every finished site
+        if not dry_run:
+            _atomic_write_json(out_dir / "status.json", records)
 
     for site in targets:
+        if max_sites and fetched >= max_sites:
+            break
         site_record = None
         try:
             lat, lon = float(site["lat"]), float(site["lon"])
             sid = coord_hash(lat, lon, salt)[:16]  # from the pin, so DEM changes never move the lock key
-            record = site_record = records[sid] = {"checked_at": utc_now_iso(), "built_on_mound": bool(site.get("built_on_mound"))}
+            if locks.get(sid, {}).get("last_alert_year") == year:
+                records.setdefault(sid, {})["status"] = "LOCKED"
+                summary["locked"] += 1
+                continue
+            prior = records.get(sid, {})
+            if not dry_run and prior.get("year") == year and prior.get("status") in DONE_STATUSES:
+                summary["resumed"] += 1
+                if prior["status"] == "ALERT":  # scored and drawn, but never sent: only the ranking is left
+                    hits[bool(prior.get("built_on_mound"))].append((prior["score"], sid, site, prior["center"]))
+                continue
+            record = site_record = records[sid] = {"checked_at": utc_now_iso(), "year": year,
+                                                   "built_on_mound": bool(site.get("built_on_mound"))}
+            fetched += 1
             center = verify_center(*dem_fn(lat, lon), lat, lon)
             record["center_verified"] = center is not None
             if center is None:
                 record["status"] = "B2_CANDIDATE"
                 summary["b2"] += 1
                 continue
-            if locks.get(sid, {}).get("last_alert_year") == year:
-                record["status"] = "LOCKED"
-                summary["locked"] += 1
-                continue
             scenes = {y: fetch_fn(center["lat"], center["lon"], *span) for y, span in spans.items()}
             current = scenes.pop(year)
             result = evaluate(current, scenes, center["fwhm_m"])
-            record.update(status=result["status"], center=center, z_bsi=result["z_bsi"], z_ndvi=result["z_ndvi"])
+            record.update(status=result["status"], center=center, z_bsi=result["z_bsi"], z_ndvi=result["z_ndvi"],
+                          score=result["score"])
             summary["insufficient" if result["status"] == "INSUFFICIENT_DATA" else "scored"] += 1
             if result["alert"]:
                 # Keep only usable scenes for the cutout
                 core, sectors = site_masks(center["fwhm_m"])
                 usable = {y: [s for s in v if scene_contrast(s, core, sectors)] for y, v in scenes.items()}
                 current = [s for s in current if scene_contrast(s, core, sectors)]
-                hits[record["built_on_mound"]].append((result["score"], sid, site, center, result, current, usable))
+                hits[record["built_on_mound"]].append((result["score"], sid, site, center))
+                if not dry_run:
+                    _change_png(current, usable, out_dir / "png" / f"{sid}-{year}.png")
+                    drafts = _read_json(out_dir / "eamena_drafts.json")
+                    drafts.setdefault(f"{sid}-{year}", {
+                        "site_hash": sid, "date_range": list(spans[year]), "z_bsi": result["z_bsi"],
+                        "z_ndvi": result["z_ndvi"], "scene_ids": result["scene_ids"], "center_verified": True,
+                        "damage_cause": None, "severity": None,
+                    })
+                    _atomic_write_json(out_dir / "eamena_drafts.json", drafts)
         except Exception as exc:  # class name only: messages may carry URLs or coordinates
             summary["errors"] += 1
             if site_record is not None:
                 site_record["status"] = "ERROR"
             print(f"[OZET] Hedef atlandı: {exc.__class__.__name__}")
+        finally:
+            checkpoint()
 
     for built, queue in hits.items():
         budget = min(max_k, BUILT_MAX_K) if built else max_k
@@ -306,19 +337,11 @@ def run_watch(
         for _, sid, *_rest in queue[budget:]:
             records[sid]["status"] = "OVER_BUDGET"
             summary["over_budget"] += 1
-        for score, sid, site, center, result, current, previous in queue[:budget]:
+        for score, sid, site, center in queue[:budget]:
             summary["alerts"] += 1
             if dry_run:
                 continue
             region = str(site.get("province", ""))
-            _change_png(current, previous, out_dir / "png" / f"{sid}-{year}.png")
-            drafts = _read_json(out_dir / "eamena_drafts.json")
-            drafts.setdefault(f"{sid}-{year}", {
-                "site_hash": sid, "date_range": list(spans[year]), "z_bsi": result["z_bsi"],
-                "z_ndvi": result["z_ndvi"], "scene_ids": result["scene_ids"], "center_verified": True,
-                "damage_cause": None, "severity": None,
-            })
-            _atomic_write_json(out_dir / "eamena_drafts.json", drafts)
             store.append_download_queue([{
                 "id": f"heritage-{sid}-{year}", "region": region, "lat": center["lat"], "lon": center["lon"],
                 "download_bbox": list(download_bbox_for_point(center["lat"], center["lon"])),
@@ -368,6 +391,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--data-repo", default=os.environ.get("DATA_REPO_DIR", "data_repo"))
     p.add_argument("--province", default="", help="province name or prefix from known_mounds.json")
     p.add_argument("--max-k", type=int, default=5, help="alerts per run; built_on_mound has its own cap of 2")
+    p.add_argument("--max-sites", type=int, default=0, help="score at most N sites this run (0 = unlimited); finished sites are skipped next run")
     p.add_argument("--urgent-days", type=int, default=0, help="rolling window of 90-120 days instead of Aug-Sep")
     args = p.parse_args(argv)
     if args.urgent_days and not 90 <= args.urgent_days <= 120:
@@ -383,7 +407,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         salt = os.environ.get("IGNORE_SALT", "").strip() or os.environ.get("COORD_SECRET", "").strip()
         require_secret(salt, "COORD_SECRET")
         summary = run_watch(args.data_repo, salt=salt, province=args.province, max_k=max(args.max_k, 0),
-                            urgent_days=args.urgent_days, dry_run=dry)
+                            urgent_days=args.urgent_days, dry_run=dry, max_sites=max(args.max_sites, 0))
     except Exception as exc:
         print(f"ERROR: {exc.__class__.__name__}", file=sys.stderr)
         return 1

@@ -140,6 +140,53 @@ class RunWatchTest(unittest.TestCase):
         self.assertEqual((second["alerts"], second["locked"]), (0, 1))
         send.assert_not_called()
 
+class CheckpointTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        sites = [{"province": "Testil", "lat": LAT, "lon": LON}, {"province": "Testil", "lat": LAT + 0.5, "lon": LON}]
+        (self.repo / "known_mounds.json").write_text(json.dumps({"sites": sites}), encoding="utf-8")
+
+    def run_once(self, fetch, **kwargs):
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(hw, "send_telegram_summary", return_value=True):
+            return hw.run_watch(self.repo, salt="s" * 32, today=datetime.date(2026, 12, 14),
+                                dem_fn=dome, fetch_fn=fetch, **kwargs)
+
+    def status(self):
+        return json.loads((self.repo / "heritage" / "status.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def levelled(lat, lon, start, end):
+        core = LEVELLED if start.startswith("2026") else BARE
+        return [scene(start, core=core, seed=1), scene(end, core=core, seed=int(start[:4]))]
+
+    def test_killed_run_keeps_finished_sites_and_resume_skips_them(self):
+        calls = []
+
+        def dies_on_second_site(lat, lon, start, end):
+            calls.append(lat)
+            if abs(lat - (LAT + 0.5)) < 0.1:
+                raise KeyboardInterrupt  # the runner timeout, not an Exception
+            return self.levelled(lat, lon, start, end)
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_once(dies_on_second_site)
+        done = [r for r in self.status().values() if r.get("status") == "ALERT"]
+        self.assertEqual(len(done), 1)  # status.json survived the kill
+        self.assertEqual(len(list((self.repo / "heritage" / "png").glob("*.png"))), 1)
+
+        calls.clear()
+        summary = self.run_once(lambda *a: (calls.append(a[0]), self.levelled(*a))[1])
+        self.assertEqual(summary["resumed"], 1)
+        self.assertTrue(calls and all(abs(lat - (LAT + 0.5)) < 0.1 for lat in calls))  # only the unfinished site
+        self.assertEqual(summary["alerts"], 2)  # the resumed alert is still ranked and sent
+
+    def test_max_sites_limits_one_run(self):
+        summary = self.run_once(self.levelled, max_sites=1)
+        self.assertEqual(summary["scored"], 1)
+        self.assertEqual(len(self.status()), 1)
+
 
 class BacktestTest(unittest.TestCase):
     def test_report_and_threshold_sweep(self):

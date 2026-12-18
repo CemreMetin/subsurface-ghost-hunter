@@ -9,6 +9,11 @@ on:
         required: false
         default: ''
         type: string
+      max_sites:
+        description: 'Score at most N sites this run (0 = all); finished sites are skipped next run'
+        required: false
+        default: '0'
+        type: string
       dry_run:
         description: 'Dry run: score only, write nothing, send nothing'
         required: false
@@ -25,7 +30,7 @@ concurrency:
 jobs:
   heritage-watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 100
     env:
       HAS_DATA: ${{ secrets.DATA_REPO_TOKEN != '' }}
     steps:
@@ -67,7 +72,7 @@ jobs:
       - name: Run heritage watch
         id: watch
         if: env.HAS_DATA == 'true'
-        timeout-minutes: 35
+        timeout-minutes: 90
         env:
           PYTHONPATH: .
           DATA_REPO_DIR: data_repo
@@ -76,10 +81,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ !inputs.dry_run && secrets.TELEGRAM_BOT_TOKEN || '' }}
           TELEGRAM_CHAT_ID: ${{ !inputs.dry_run && secrets.TELEGRAM_CHAT_ID || '' }}
           PROVINCE: ${{ inputs.province }}
+          MAX_SITES: ${{ inputs.max_sites || '0' }}
           DRY_FLAG: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: |
           log=data_repo/last_heritage.log
-          python -m pipeline.heritage_watch --data-repo data_repo --province "$PROVINCE" $DRY_FLAG > "$log" 2>&1 || { echo "Heritage watch failed; see last_heritage.log in the private data repo"; exit 1; }
+          python -u -m pipeline.heritage_watch --data-repo data_repo --province "$PROVINCE" --max-sites "$MAX_SITES" $DRY_FLAG > "$log" 2>&1 || { echo "Heritage watch failed; see last_heritage.log in the private data repo"; exit 1; }
           grep '^\[OZET\]' "$log" || true
 
       - name: Commit results to private data repository
