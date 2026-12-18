@@ -95,11 +95,11 @@ jobs:
           [ -d .git ] || exit 0
           git config user.name "Subsurface Ghost Bot"
           git config user.email "bot@users.noreply.github.com"
-          for path in state.json heritage last_heritage.log; do
+          for path in state.json download_queue.json heritage last_heritage.log; do
             [ -e "$path" ] && git add "$path"
           done
           if ! git diff --cached --quiet; then
             git commit -q -m "chore: heritage watch update"
-            git pull -q --rebase >/dev/null 2>&1
+            git pull -q --rebase --autostash >/dev/null 2>&1
             git push -q >/dev/null 2>&1
           fi
