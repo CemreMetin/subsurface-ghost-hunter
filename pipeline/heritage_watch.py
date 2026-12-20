@@ -44,6 +44,7 @@ from pipeline.spectral import disc_ring_masks, sector_masks
 from tools.champions_audit import read_6band
 
 SEARCH_M = 300.0
+MAX_PIN_SHIFT_M = 150.0  # summits further from the registered pin route to B2_CANDIDATE
 PEAK_NEIGHBOURHOOD_M = 120.0
 PROMINENCE_RING_M = (300.0, 600.0)
 MIN_DOME_M = 2.5  # GLO-30 floor, see docs/ABCR_PROTOCOL.md section 2
@@ -52,7 +53,7 @@ RING_FWHM = (1.5, 3.0)
 SECTORS = 8
 MIN_SECTORS = 5
 MIN_CORE_VALID = 0.70
-BAD_SCL = (0, 1, 3, 8, 9, 10, 11)  # a blacklist: fresh bright earth is often class 7 and must survive
+BAD_SCL = (0, 1, 3, 6, 8, 9, 10, 11)  # blacklist: exclude water (6) too; fresh bright earth is often class 7
 INDICES = ("BSI", "NDVI")
 Z_THRESHOLD = 3.0
 SIGMA_FLOOR = 0.02
@@ -80,9 +81,9 @@ def verify_center(dem: np.ndarray, transform, lat: float, lon: float) -> Optiona
     if not finite.any():
         return None
     filled = np.where(finite, dem, np.nanmin(dem)).astype(np.float64)
-    # A summit must top its whole neighbourhood, so the flank of a mound further away never counts.
+    # A summit must top its whole neighbourhood and stay within MAX_PIN_SHIFT_M of the pin.
     disc = _disc_mask(0.0, PEAK_NEIGHBOURHOOD_M, dx, dy).astype(np.uint8)
-    peaks = finite & (filled >= cv2.dilate(filled, disc)) & (np.hypot(east, north) <= SEARCH_M)
+    peaks = finite & (filled >= cv2.dilate(filled, disc)) & (np.hypot(east, north) <= MAX_PIN_SHIFT_M)
     best = None
     for r, c in zip(*np.nonzero(peaks)):
         dist = np.hypot(east - east[r, c], north - north[r, c])
@@ -169,7 +170,9 @@ def evaluate(current: Sequence[Scene], previous: Dict[int, Sequence[Scene]], fwh
         zs = [(c[k] - median) / sigma for _, c in used]
         result[f"z_{k.lower()}"] = round(confirmed_z(zs), 2)
         result[f"scene_z_{k.lower()}"] = [round(z, 2) for z in zs]
-    result["score"] = max(abs(result["z_bsi"]), abs(result["z_ndvi"]))
+    # Score only disturbance direction (bare-soil exposure z_bsi > 0 or vegetation loss z_ndvi < 0),
+    # so seasonal greening/irrigation (z_ndvi > 0, z_bsi <= 0) does not trigger damage alerts.
+    result["score"] = max(max(result["z_bsi"], 0.0), max(-result["z_ndvi"], 0.0))
     result["alert"] = result["score"] >= Z_THRESHOLD
     result["status"] = "ALERT" if result["alert"] else "NO_CHANGE"
     return result

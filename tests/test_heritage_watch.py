@@ -94,6 +94,21 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(result["n_current"], 2)
         self.assertNotIn("syn-2026-08-10", result["scene_ids"])
 
+    def test_greening_only_does_not_alert(self):
+        cur = [scene("2026-08-10", core=GREEN, seed=1), scene("2026-09-10", core=GREEN, seed=2)]
+        result = hw.evaluate(cur, previous(), FWHM)
+        self.assertFalse(result["alert"])
+        self.assertEqual(result["status"], "NO_CHANGE")
+        self.assertGreater(result["z_ndvi"], hw.Z_THRESHOLD)
+        self.assertEqual(result["score"], 0.0)
+
+    def test_water_pixels_are_masked_out(self):
+        s = scene("2026-08-10", seed=1)
+        s["scl"][CORE] = 6  # SCL class 6 = water (reservoir shoreline)
+        maps = hw.index_maps(s)
+        self.assertTrue(np.isnan(maps["BSI"][CORE]).all())
+        self.assertIsNone(hw.scene_contrast(s, CORE, SECTOR_MASKS))
+
 
 class RunWatchTest(unittest.TestCase):
     def setUp(self):
@@ -120,6 +135,13 @@ class RunWatchTest(unittest.TestCase):
         send.assert_not_called()
         status = json.loads((self.repo / "heritage" / "status.json").read_text(encoding="utf-8"))
         self.assertFalse(next(iter(status.values()))["center_verified"])
+
+    def test_pin_shift_beyond_150m_is_rejected_as_b2(self):
+        fetch = mock.Mock()
+        summary, send = self.run_once(lambda lat, lon: dome(lat, lon, offset_m=220.0), fetch)
+        self.assertEqual((summary["b2"], summary["scored"]), (1, 0))
+        fetch.assert_not_called()
+        send.assert_not_called()
 
     def test_f_same_site_alerts_once_per_year(self):
         def fetch(lat, lon, start, end):
