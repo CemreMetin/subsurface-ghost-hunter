@@ -57,11 +57,13 @@ class TestAutonomousPipeline(unittest.TestCase):
             pack_count=2,
             html_mode=True,
         )
-        self.assertIn("🏛️ Niğde / Orta Anadolu tarafında dikkat çeken bir iz çıktı.", msg)
-        self.assertIn("Kayıt: #abc12345 · NIG-A1", msg)
-        self.assertIn("Geometrik ekin izi gibi duruyor (~85×95 m, güven %84).", msg)
-        self.assertIn("5 farklı yıl/geçişte aynı noktada tekrar etmiş.", msg)
-        self.assertIn("📦 İnceleme paketi: 2 / 10  [██░░░░░░░░]", msg)
+        self.assertIn("🛰️ <b>YENİ RADAR İZİ · Niğde / Orta Anadolu (NIG-A1)</b>", msg)
+        self.assertIn("#abc12345", msg)
+        self.assertIn("Geometrik ekin izi · ~85×95 m", msg)
+        self.assertIn("5 farklı yıl/geçiş", msg)
+        self.assertIn("%84", msg)
+        self.assertIn("2 / 10", msg)
+        self.assertIn("[██░░░░░░░░]", msg)
         self.assertIn("subsurface-ghost-hunter-data", msg)
         # Telegram bot messages are not E2E encrypted: raw coordinates & Maps URLs must NEVER appear!
         self.assertNotIn("37.87543", msg)
@@ -75,22 +77,29 @@ class TestAutonomousPipeline(unittest.TestCase):
             clear_passes_scanned=4,
             pending_count=2,
         )
-        self.assertIn("🏛️ Copernicus · Pazar Özeti (14 Aralık)", empty_msg)
-        self.assertIn("Bu hafta kayda değer yeni bir iz çıkmadı.", empty_msg)
-        self.assertIn("Arka planda 4 bulutsuz uydu geçişi tarandı.", empty_msg)
-        self.assertIn("📦 İnceleme paketi: 2 / 10  [██░░░░░░░░]", empty_msg)
+        self.assertIn("COPERNICUS · PAZAR BRİFİNGİ (14 Aralık)", empty_msg)
+        self.assertIn("Yeni aday çıkmadı", empty_msg)
+        self.assertIn("4 bulutsuz geçiş", empty_msg)
+        self.assertIn("2 / 10", empty_msg)
+        self.assertIn("[██░░░░░░░░]", empty_msg)
         self.assertIn("güzel bir Pazar olsun.", empty_msg)
 
         active_msg = format_weekly_digest(
             date_label="14 Aralık",
             new_candidates=[
-                {"region": "Niğde / Bor", "kind": "Geometrik ekin izi", "confidence_pct": 86},
+                {"region": "Niğde / Bor", "cell": "KAY-B2", "size_label": "+10.0 m", "kind": "Geometrik ekin izi", "confidence_pct": 86, "status": "flagged"},
             ],
             clear_passes_scanned=6,
             pending_count=3,
+            cells_scanned_week=4,
+            province_progress="Kayseri 8 / 35 hücre",
+            heritage_summary="70 / 128 tescilli höyük tarandı",
+            flagged_count=1,
         )
-        self.assertIn("• Niğde / Bor — Geometrik ekin izi (%86)", active_msg)
-        self.assertNotIn("Bu hafta kayda değer yeni bir iz çıkmadı.", active_msg)
+        self.assertIn("KAY-B2 — +10.0 m · %86 (bayraklı)", active_msg)
+        self.assertIn("Kayseri 8 / 35 hücre", active_msg)
+        self.assertIn("70 / 128 tescilli höyük tarandı", active_msg)
+        self.assertNotIn("Yeni aday çıkmadı", active_msg)
 
     def test_dry_run_never_calls_telegram_http(self) -> None:
         with mock.patch("core.notifier.requests.post") as post_mock:

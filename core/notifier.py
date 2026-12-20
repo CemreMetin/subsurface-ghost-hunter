@@ -87,22 +87,29 @@ def format_candidate_alert(
     safe_id = html.escape(candidate_id) if html_mode else candidate_id
     safe_cell = html.escape(cell_code) if html_mode else cell_code
 
-    id_parts = []
-    if safe_id:
-        id_parts.append(f"#{safe_id}")
-    if safe_cell:
-        id_parts.append(safe_cell)
-    id_line = f"Kayıt: {' · '.join(id_parts)}\n" if id_parts else ""
+    loc_suffix = f" ({safe_cell})" if safe_cell else ""
+    if html_mode:
+        header = f"🛰️ <b>YENİ RADAR İZİ · {safe_region}{loc_suffix}</b>"
+        morph = f"📐 <b>Morfoloji:</b> {safe_kind} · {safe_size}"
+        pers = f"🧪 <b>Süreklilik:</b> {int(multi_pass_count)} farklı yıl/geçiş · Güven <b>%{int(confidence_pct)}</b>"
+        id_line = f"🆔 <b>Kayıt:</b> <code>#{safe_id}</code>\n" if safe_id else ""
+        pack_line = f"📦 <b>Pazar Paketi:</b> {int(pack_count)} / {int(pack_target)}  <code>{bar}</code>"
+        lock_line = (
+            "🔒 <i>Koordinatlar ve 2.5 m GÖKTÜRK-2 / 1968 CORONA kutusu "
+            "güvenlik gereği yalnızca özel repoda (subsurface-ghost-hunter-data).</i>"
+        )
+    else:
+        header = f"🛰️ YENİ RADAR İZİ · {safe_region}{loc_suffix}"
+        morph = f"📐 Morfoloji: {safe_kind} · {safe_size}"
+        pers = f"🧪 Süreklilik: {int(multi_pass_count)} farklı yıl/geçiş · Güven %{int(confidence_pct)}"
+        id_line = f"🆔 Kayıt: #{safe_id}\n" if safe_id else ""
+        pack_line = f"📦 Pazar Paketi: {int(pack_count)} / {int(pack_target)}  {bar}"
+        lock_line = (
+            "🔒 Koordinatlar ve 2.5 m GÖKTÜRK-2 / 1968 CORONA kutusu "
+            "güvenlik gereği yalnızca özel repoda (subsurface-ghost-hunter-data)."
+        )
 
-    return (
-        f"🏛️ {safe_region} tarafında dikkat çeken bir iz çıktı.\n"
-        f"{id_line}\n"
-        f"{safe_kind} gibi duruyor ({safe_size}, güven %{int(confidence_pct)}). "
-        f"{int(multi_pass_count)} farklı yıl/geçişte aynı noktada tekrar etmiş.\n\n"
-        f"🔒 Koordinatlar ve GÖKTÜRK-2 / 1968 CORONA indirme kutusu güvenlik gereği "
-        f"yalnızca özel repoda (subsurface-ghost-hunter-data) bekliyor.\n\n"
-        f"📦 İnceleme paketi: {int(pack_count)} / {int(pack_target)}  {bar}"
-    )
+    return f"{header}\n\n{morph}\n{pers}\n{id_line}{pack_line}\n\n{lock_line}"
 
 
 def format_weekly_digest(
@@ -113,46 +120,101 @@ def format_weekly_digest(
     pending_count: int,
     pack_target: int = FIELD_PACK_TARGET,
     html_mode: bool = False,
+    cells_scanned_week: int = 0,
+    province_progress: Optional[str] = None,
+    heritage_summary: Optional[str] = None,
+    flagged_count: int = 0,
 ) -> str:
     """
-    Format the Sunday 12:00 TR weekly summary in natural, human Turkish.
-    Does not include raw coordinates so it is safe even in summary previews.
+    Format the Sunday 12:00 TR weekly briefing in crisp, shareable Turkish.
+    Never includes raw coordinates so screenshots are safe to share publicly.
     """
-    bar = progress_bar(pending_count, pack_target)
+    active_pack = pending_count + flagged_count if flagged_count else pending_count
+    bar = progress_bar(active_pack, pack_target)
+    b_open, b_close = ("<b>", "</b>") if html_mode else ("", "")
+    i_open, i_close = ("<i>", "</i>") if html_mode else ("", "")
+    c_open, c_close = ("<code>", "</code>") if html_mode else ("", "")
+
+    safe_date = html.escape(date_label) if html_mode else date_label
+    header = f"🛰️ {b_open}COPERNICUS · PAZAR BRİFİNGİ ({safe_date}){b_close}"
+
+    status_labels = {"flagged": "bayraklı", "rejected": "elendi", "pending": "bekliyor"}
+
+    sections = []
+    if province_progress:
+        safe_prog = html.escape(province_progress) if html_mode else province_progress
+        week_detail = (
+            f" {i_open}(bu hafta +{int(cells_scanned_week)} hücre · {int(clear_passes_scanned)} bulutsuz geçiş){i_close}"
+            if cells_scanned_week > 0
+            else f" {i_open}({int(clear_passes_scanned)} bulutsuz geçiş){i_close}"
+        )
+        sections.append(f"🗺️ {b_open}Saha İlerlemesi:{b_close} {safe_prog}{week_detail}")
+    else:
+        sections.append(
+            f"🗺️ {b_open}Uydu Taraması:{b_close} Bu hafta {int(clear_passes_scanned)} bulutsuz geçiş tarandı."
+        )
+
     if new_candidates:
-        lines = ["Bu hafta gözüme takılanlar:"]
+        cand_lines = [f"🏛️ {b_open}Haftanın İzleri:{b_close}"]
         for item in new_candidates[:8]:
             region = str(item.get("region", "Orta Anadolu"))
+            cell = str(item.get("cell", "")).strip()
+            size_label = str(item.get("size_label", "")).strip()
             kind = str(item.get("kind", "Olası yeraltı izi"))
             score = int(item.get("confidence_pct", 0))
+            status = status_labels.get(str(item.get("status", "")).strip().lower(), "")
             if html_mode:
                 region = html.escape(region)
+                cell = html.escape(cell)
+                size_label = html.escape(size_label)
                 kind = html.escape(kind)
-            lines.append(f"• {region} — {kind} (%{score})")
+            tag = f"{c_open}{cell}{c_close}" if cell else region
+            detail = size_label if size_label else kind
+            st_part = f" {i_open}({status}){i_close}" if status else ""
+            cand_lines.append(f"• {tag} — {detail} · {b_open}%{score}{b_close}{st_part}")
         if len(new_candidates) > 8:
-            lines.append(f"• … ve {len(new_candidates) - 8} yeni aday daha")
-        body = "\n".join(lines)
-        closing = "Müsait olduğunda inceleme paketine göz atabilirsin, güzel bir Pazar olsun."
+            cand_lines.append(f"• … ve {len(new_candidates) - 8} yeni aday daha")
+        sections.append("\n".join(cand_lines))
+        closing = f"☕ {i_open}Kahveni al, Pazar triage hazır — güzel bir Pazar olsun.{i_close}"
     else:
-        body = "Bu hafta kayda değer yeni bir iz çıkmadı."
-        closing = "Yeni geçişler düştükçe bakmaya devam ediyorum, güzel bir Pazar olsun."
+        sections.append(f"🏛️ {b_open}Haftanın İzleri:{b_close} Yeni aday çıkmadı, tarama sessizce sürüyor.")
+        closing = f"☕ {i_open}Yeni geçişler düştükçe izlemeye devam ediyorum, güzel bir Pazar olsun.{i_close}"
+
+    if heritage_summary:
+        safe_her = html.escape(heritage_summary) if html_mode else heritage_summary
+        sections.append(f"🛡️ {b_open}Miras İzleme (Class C):{b_close} {safe_her}")
+
+    if flagged_count > 0:
+        pack_detail = f"{int(pending_count)} bekleyen · {int(flagged_count)} bayraklı"
+    else:
+        pack_detail = f"{int(pending_count)} / {int(pack_target)}"
+    sections.append(f"📦 {b_open}İnceleme Paketi:{b_close} {pack_detail}  {c_open}{bar}{c_close}")
+
+    return f"{header}\n\n" + "\n\n".join(sections) + f"\n\n{closing}"
+
+
+def format_heritage_alert(
+    *,
+    site_hash: str,
+    province: str,
+    score: float,
+    z_bsi: Optional[float] = None,
+    z_ndvi: Optional[float] = None,
+) -> str:
+    """Coordinate-free (HTML) alert for a measurable surface disturbance on a known mound."""
+    safe_prov = html.escape(province)
+    safe_hash = html.escape(site_hash)
+    if z_bsi is not None and z_ndvi is not None:
+        score_line = f"📊 <b>Skor:</b> <code>BSI z {z_bsi:+.1f}</code> · <code>NDVI z {z_ndvi:+.1f}</code> <i>(eşik ≥ 3.0)</i>"
+    else:
+        score_line = f"📊 <b>Skor:</b> <code>|z| {score:.1f}</code> <i>(eşik ≥ 3.0)</i>"
 
     return (
-        f"🏛️ Copernicus · Pazar Özeti ({date_label})\n\n"
-        f"{body}\n"
-        f"Arka planda {int(clear_passes_scanned)} bulutsuz uydu geçişi tarandı.\n\n"
-        f"📦 İnceleme paketi: {int(pending_count)} / {int(pack_target)}  {bar}\n\n"
-        f"{closing}"
-    )
-
-
-def format_heritage_alert(*, site_hash: str, province: str, score: float) -> str:
-    """Coordinate-free (HTML) alert for a measurable change on a known mound."""
-    return (
-        "🏛️ Miras izleme: bilinen bir höyükte ölçülebilir bir değişim var.\n"
-        f"Kayıt: #{html.escape(site_hash)} · {html.escape(province)} · skor |z| {score:.1f}\n\n"
-        "Nedeni henüz bilinmiyor, insan incelemesi gerekiyor.\n"
-        "🔒 Ayrıntılar özel repoda bekliyor."
+        f"🚨 <b>MİRAS İZLEME ALARMI · {safe_prov}</b>\n\n"
+        "📉 <b>Sinyal:</b> Toprak açılması / yüzey değişimi\n"
+        f"{score_line}\n"
+        f"🆔 <b>Kayıt:</b> <code>#{safe_hash}</code> · <i>İnsan gözü doğrulaması gerekli</i>\n\n"
+        "🔒 <i>Konum ve EAMENA taslağı güvenlik gereği yalnızca özel repoda.</i>"
     )
 
 

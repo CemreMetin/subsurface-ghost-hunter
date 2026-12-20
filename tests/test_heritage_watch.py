@@ -120,7 +120,7 @@ class RunWatchTest(unittest.TestCase):
 
     def run_once(self, dem_fn, fetch_fn):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch.object(hw, "send_telegram_summary", return_value=True) as send:
+        with contextlib.redirect_stdout(out), mock.patch.object(hw, "send_telegram_photo", return_value=True) as send:
             summary = hw.run_watch(self.repo, salt="s" * 32, today=datetime.date(2026, 12, 14),
                                    dem_fn=dem_fn, fetch_fn=fetch_fn)
         self.assertTrue(all(line.startswith("[OZET]") for line in out.getvalue().splitlines()))
@@ -171,7 +171,7 @@ class CheckpointTest(unittest.TestCase):
         (self.repo / "known_mounds.json").write_text(json.dumps({"sites": sites}), encoding="utf-8")
 
     def run_once(self, fetch, **kwargs):
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(hw, "send_telegram_summary", return_value=True):
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(hw, "send_telegram_photo", return_value=True):
             return hw.run_watch(self.repo, salt="s" * 32, today=datetime.date(2026, 12, 14),
                                 dem_fn=dome, fetch_fn=fetch, **kwargs)
 

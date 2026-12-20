@@ -37,7 +37,7 @@ from benchmarks.injection_recovery import _load_dotenv
 from benchmarks.s1_bare_soil import N, PX_M, _ratio, search
 from core.crypto import coord_hash, require_secret
 from core.data_store import PrivateDataStore, _atomic_write_json, render_change_png, utc_now_iso
-from core.notifier import format_heritage_alert, is_telegram_configured, send_telegram_summary
+from core.notifier import format_heritage_alert, is_telegram_configured, send_telegram_photo
 from pipeline.cloud_mound_hunter import _stretch_s2_rgb, download_bbox_for_point
 from pipeline.dem import M_PER_DEG, _disc_mask, load_dem, pad_bbox
 from pipeline.spectral import disc_ring_masks, sector_masks
@@ -294,7 +294,9 @@ def run_watch(
             if not dry_run and prior.get("year") == year and prior.get("status") in DONE_STATUSES:
                 summary["resumed"] += 1
                 if prior["status"] == "ALERT":  # scored and drawn, but never sent: only the ranking is left
-                    hits[bool(prior.get("built_on_mound"))].append((prior["score"], sid, site, prior["center"]))
+                    hits[bool(prior.get("built_on_mound"))].append(
+                        (prior["score"], sid, site, prior["center"], prior.get("z_bsi"), prior.get("z_ndvi"))
+                    )
                 continue
             record = site_record = records[sid] = {"checked_at": utc_now_iso(), "year": year,
                                                    "built_on_mound": bool(site.get("built_on_mound"))}
@@ -316,7 +318,9 @@ def run_watch(
                 core, sectors = site_masks(center["fwhm_m"])
                 usable = {y: [s for s in v if scene_contrast(s, core, sectors)] for y, v in scenes.items()}
                 current = [s for s in current if scene_contrast(s, core, sectors)]
-                hits[record["built_on_mound"]].append((result["score"], sid, site, center))
+                hits[record["built_on_mound"]].append(
+                    (result["score"], sid, site, center, result["z_bsi"], result["z_ndvi"])
+                )
                 if not dry_run:
                     _change_png(current, usable, out_dir / "png" / f"{sid}-{year}.png")
                     drafts = _read_json(out_dir / "eamena_drafts.json")
@@ -340,7 +344,7 @@ def run_watch(
         for _, sid, *_rest in queue[budget:]:
             records[sid]["status"] = "OVER_BUDGET"
             summary["over_budget"] += 1
-        for score, sid, site, center in queue[:budget]:
+        for score, sid, site, center, z_bsi, z_ndvi in queue[:budget]:
             summary["alerts"] += 1
             if dry_run:
                 continue
@@ -351,8 +355,12 @@ def run_watch(
                 "sources": ["gezgin.gov.tr (GÖKTÜRK-2 L3B 2.5m)", "CAST 1968 CORONA KH-4B"],
                 "added_at": utc_now_iso(), "status": "to_download",
             }])
-            sent = send_telegram_summary(format_heritage_alert(site_hash=sid, province=region, score=score),
-                                         parse_mode="HTML", dry_run=False)
+            caption = format_heritage_alert(
+                site_hash=sid, province=region, score=score, z_bsi=z_bsi, z_ndvi=z_ndvi
+            )
+            sent = send_telegram_photo(
+                caption, photo_path=out_dir / "png" / f"{sid}-{year}.png", parse_mode="HTML", dry_run=False
+            )
             if sent or not is_telegram_configured():  # a failed send is retried on the next run
                 locks[sid] = {"last_alert_year": year, "z": score}
                 store.save_state(state)
