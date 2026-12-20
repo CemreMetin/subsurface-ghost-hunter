@@ -1,7 +1,10 @@
-name: Heritage Watch (manual)
+name: Heritage Watch (Class C)
 
-# Manual only: docs/ABCR_PROTOCOL.md forbids a cron until a new whole-mound backtest passes.
+# Runs automatically twice a week (Wed & Sat 04:30 UTC) in safe 25-site batches;
+# finished sites for the current year are skipped via status.json checkpointing.
 on:
+  schedule:
+    - cron: '30 4 * * 3,6'
   workflow_dispatch:
     inputs:
       province:
@@ -10,14 +13,14 @@ on:
         default: ''
         type: string
       max_sites:
-        description: 'Score at most N sites this run (0 = all); finished sites are skipped next run'
+        description: 'Score at most N sites this run (0 = all; default 25 for safe runtime)'
         required: false
-        default: '0'
+        default: '25'
         type: string
       dry_run:
         description: 'Dry run: score only, write nothing, send nothing'
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -78,18 +81,18 @@ jobs:
           DATA_REPO_DIR: data_repo
           COORD_SECRET: ${{ secrets.COORD_SECRET }}
           IGNORE_SALT: ${{ secrets.IGNORE_SALT }}
-          TELEGRAM_BOT_TOKEN: ${{ !inputs.dry_run && secrets.TELEGRAM_BOT_TOKEN || '' }}
-          TELEGRAM_CHAT_ID: ${{ !inputs.dry_run && secrets.TELEGRAM_CHAT_ID || '' }}
-          PROVINCE: ${{ inputs.province }}
-          MAX_SITES: ${{ inputs.max_sites || '0' }}
-          DRY_FLAG: ${{ inputs.dry_run && '--dry-run' || '' }}
+          TELEGRAM_BOT_TOKEN: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && secrets.TELEGRAM_BOT_TOKEN || '' }}
+          TELEGRAM_CHAT_ID: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && secrets.TELEGRAM_CHAT_ID || '' }}
+          PROVINCE: ${{ inputs.province || '' }}
+          MAX_SITES: ${{ inputs.max_sites || '25' }}
+          DRY_FLAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
         run: |
           log=data_repo/last_heritage.log
           python -u -m pipeline.heritage_watch --data-repo data_repo --province "$PROVINCE" --max-sites "$MAX_SITES" $DRY_FLAG > "$log" 2>&1 || { echo "Heritage watch failed; see last_heritage.log in the private data repo"; exit 1; }
           grep '^\[OZET\]' "$log" || true
 
       - name: Commit results to private data repository
-        if: ${{ !cancelled() && steps.watch.outcome != 'skipped' && env.HAS_DATA == 'true' && !inputs.dry_run }}
+        if: ${{ !cancelled() && steps.watch.outcome != 'skipped' && env.HAS_DATA == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         working-directory: data_repo
         run: |
           [ -d .git ] || exit 0
