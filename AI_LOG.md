@@ -118,3 +118,16 @@
 - CI: matplotlib in worker requirements; a failed test step no longer scans or pushes.
 - Hunter: skips DONE_V81/DEM_DONE, deferred cells go to the back, unreadable Sentinel-2 defers the cell, saves per cell.
 - `pending_candidates/*.npz` untracked (still in git history). Tests 131 -> 134.
+
+## 2026-12-18 to 2026-12-20 — backfilled from git history, session author not recorded
+
+- Known-mounds builder, heritage watch workflow with per-site checkpoints, and preprint v0.3 with figures.
+- Heritage watch: water masked, pin shift capped at 150 m, only the disturbance direction is scored (`7e1bb54`). A Wed/Sat schedule was enabled (`e2d9a8b`).
+
+## 2026-12-21 — Claude Opus 5.5 — Heritage watch back to manual, session close
+
+- Schedule removed and `dry_run` defaults to true again (`507a493`): the Class C backtest failed (1/4), and `ABCR_PROTOCOL.md` bars scheduled runs until a new pre-registered whole-mound backtest passes.
+- Checked with a synthetic alert: a dry run writes nothing and sends nothing. Tests: 144 offline, all pass.
+- Preprint: the four backtest positives are now called dated surface-change events, not damage (`b9eb84a`).
+- First outreach round sent; replies pending. No damage or discovery reports for now.
+- Next: replies, visual review of the remaining Class C alerts, finish the Kayseri sweep, then design a new whole-mound backtest.
